@@ -410,6 +410,20 @@ def t_pat_timesig():
     check('pattern time signature marker', lambda: [m[:2] + (m[3][:4],) for m in pmarks(a, 2)],
           lambda: [m[:2] + (m[3][:4],) for m in pmarks(b, 2)], wait=4)
 
+# A marker record's bytes after numerator / denominator are FL's own (its playlist and piano roll refresh fill
+# +0x14 / +0x18; an .flp keeps none of them). They differed between FLs, and every digest reloaded the member
+# ("markers differ", "a reload doesn't fix that"). B's are changed here: no desync, and not taken for an edit.
+def t_marker_cache():
+    if not marks(a): a.call(0x10637c0, arr(a) + 0x21c48, 384 * 8, a.mkstr('3/4'), 8, 3, 4); a.call(0xe53810, a.q(a.g(PLFORM)))
+    if not pmarks(a, 2): a.call(0x10637c0, pat_rec(a, 2) + 0x30, 0, a.mkstr('7/8'), 8, 7, 8); a.call(0x12d17a0, 2, 0); a.call(0x12d0b60, pat_rec(a, 2))
+    check('marker cache: B has the markers', lambda: (len(marks(b)), len(pmarks(b, 2))), lambda: (len(marks(a)), len(pmarks(a, 2))), wait=5)
+    pos = os.path.getsize(LOG)
+    for lst in (b.q(arr(b) + 0x21c48), b.q(pat_rec(b, 2) + 0x30)):
+        b.w(lst + 0x14, bytes([0x7f])); b.w(lst + 0x18, bytes([5]))
+    time.sleep(36)                                              # two of the leader's digests (DIGEST_NET_MS 15 s)
+    check('marker cache: no desync on B', lambda: [l for l in log_since(pos, B) if 'DESYNC' in l and 'marker' in l], lambda: [], wait=0)
+    check('marker cache: not sent as an edit', lambda: [l for l in log_since(pos, B) if 'META sent mk' in l or 'META sent pm' in l], lambda: [], wait=0)
+
 def t_colors():
     a.call(0x12c17e0, mix_rec(a, 2), 0x0000ff00)
     check('mixer color', lambda: a.d(mix_rec(a, 2) + 4), lambda: b.d(mix_rec(b, 2) + 4))
@@ -687,6 +701,16 @@ def t_solo():
     check('mute just before a solo: B unchanged', lambda: mutes(b), lambda: before)
     a.call(SOLO, 3, 0, 2)
     check('...unsolo: A back to shared', lambda: mutes(a), lambda: mutes(b), wait=4)
+    # Soloing one track after another (or re-soloing quickly): FL saves "before the solo" again from tracks its last
+    # unsolo hadn't put back, so +0x1c reads other than the shared mute. That went out as everyone's mutes.
+    before = mutes(b); pos = os.path.getsize(LOG)
+    a.call(SOLO, 3, 1, 2); time.sleep(0.5)
+    for t in (4, 5, 6): a.w(mix_rec(a, t) + 0x1c, bytes([1 - before[t]]))
+    time.sleep(3)
+    check('re-solo: B unchanged', lambda: mutes(b), lambda: before)
+    check('re-solo: A sent no mutes', lambda: [l for l in log_since(pos, A) if 'DETECT id=0xf' in l], lambda: [], wait=0)
+    a.call(SOLO, 3, 0, 2)
+    check('...unsolo: A back to shared', lambda: mutes(a), lambda: before, wait=4)
 
 # The channel rack's solo is each person's own as well: FL's toggle turns the other channels off.
 CHSOLO = 0xffaaa0                                               # toggle(channel, flags): solo / unsolo

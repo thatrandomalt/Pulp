@@ -2978,7 +2978,9 @@ static void on_clips_set(const char *m) {
 // playlist markers (per arrangement) and the project time signature
 #define ARR_MARKERS   0x21c48      // arrangement object: dynamic array of marker records (stride 0x34)
 #define MARK_SIZE     0x34         // +0 position, +4 action (8 = time signature), +8 UnicodeString name,
-#define MARK_TAIL     0x10         //   +0x10.. plain data (+0x10 numerator, +0x11 denominator)
+#define MARK_TAIL     0x10         //   +0x10 numerator, +0x11 denominator (MARK_DATA bytes); the rest is FL's own:
+#define MARK_DATA     2            //   its playlist / piano roll refresh fills +0x14, +0x18 (an .flp keeps only position,
+                                   //   action, name, numerator, denominator), so FLs differ there and a reload can't fix it
 #define MARK_MAX      4096
 #define MARKADD_VA    FLVA(MARKADD) // MarkerListAdd(&list, pos, name, action, num, den): appends a record
 #define MARKTYPE_VA   FLVA(MARKTYPE) // -> RTTI of the marker record array (TTimeMarker dynarray, for DynArraySetLength): FL loads it from here too
@@ -3182,7 +3184,7 @@ static uint64_t meta_hash(int type, int i) {
             for (k = 0; k < n; k++) {
                 const char *r = a + (size_t)k * MARK_SIZE;
                 h = fnv_add(h, r, 8);
-                h = fnv_add(h, r + MARK_TAIL, MARK_SIZE - MARK_TAIL);
+                h = fnv_add(h, r + MARK_TAIL, MARK_DATA);
                 h = fnv_ustr(h, *(wchar_t **)(r + 8));
             }
             break; }
@@ -3588,7 +3590,7 @@ static char *meta_json(int t, int i) {
                 int nl = ustr_len(nm);
                 if (nl > 255) nl = 255;
                 o += sprintf_s(m + o, cap - o, "%s[%d,%d,\"", k ? "," : "", *(int32_t *)r, *(int32_t *)(r + 4));
-                b64enc((const unsigned char *)r + MARK_TAIL, MARK_SIZE - MARK_TAIL, m + o);
+                b64enc((const unsigned char *)r + MARK_TAIL, MARK_DATA, m + o);   // (26.11.06 copied a whole tail it got)
                 o += (int)strlen(m + o);
                 o += sprintf_s(m + o, cap - o, "\",\"");
                 b64enc(nl ? (const unsigned char *)nm : (const unsigned char *)"", nl * 2, m + o);
@@ -3729,10 +3731,8 @@ static void marks_apply(int t, int i, const char *m) {
         nb = b64dec(x + 2, (size_t)(e - x - 2), &nn);
         nn = nn / 2 > 255 ? 255 : nn / 2;
         memcpy(name, nb, nn * 2); name[nn] = 0;
-        add(list, pos, nn ? dstr_keep(name) : NULL, action,
+        add(list, pos, nn ? dstr_keep(name) : NULL, action,      // (the rest of the record is this FL's to fill)
             tn > 0 ? tail[0] : 4, tn > 1 ? tail[1] : 4);
-        if (tn == MARK_SIZE - MARK_TAIL && mark_count(*list) == n + 1)
-            memcpy(*list + (size_t)n * MARK_SIZE + MARK_TAIL, tail, MARK_SIZE - MARK_TAIL);
         free(tail); free(nb);
         n++;
         q = e + 1;
@@ -8587,12 +8587,14 @@ static void solo_poll(DWORD now) {
         // put back once FL's fades from the unsolo are over: done at once, it read tracks mid-fade and its applies
         // landed inside FL's fades (an unmute then does nothing), leaving tracks muted; the next click sent that
         restoreAt = 0;
-        if (!on)
+        if (!on) {
             for (i = 0; i < n; i++) {
                 Slot *s = &g_slots[i];
                 int t = (int)(s->id & 0xFFFFF);
                 if (IS_MUTE_ID(s->id) && t < mix_count() && s->last != REC_NONE && mute_get(t, 0) != s->last) enqueue_apply(s->id, s->last, 0);
             }
+            g_soloChangedAt = now;         // no mute edits until those are in (a held-up queue sent FL's unsolo state)
+        }
     }
     chsolo_poll(now);
     play_poll(now);
@@ -8612,11 +8614,15 @@ static void solo_poll(DWORD now) {
     was = on;
     g_soloChangedAt = now;
 }
+// While soloed here nothing is a mute edit: FL's mute click ends the solo, and what MIX_PRESOLO says can change
+// without anyone (FL saves it again when a solo starts, from tracks the last unsolo hadn't put back yet: soloing
+// one track after another, or a quick re-solo). That went out as everyone's mutes ("solo half working", tracks
+// muting and unmuting by themselves); the unsolo's put-back (solo_poll) brings the shared ones back instead.
 static int mute_settled(Slot *s, uint32_t v, DWORD now) {
     int t = (int)(s->id & 0xFFFFF);
     if (t >= MAX_MIX) return 1;
     if (v == s->last || v == REC_NONE || s->last == REC_NONE) { g_mutePend[t] = 0; return 1; }
-    if (now - g_soloChangedAt < SOLO_HOLD_MS) return 0;
+    if (solo_on() || now - g_soloChangedAt < SOLO_HOLD_MS) { g_mutePend[t] = 0; return 0; }
     if (g_mutePend[t] != v + 1) { g_mutePend[t] = (unsigned char)(v + 1); g_mutePendAt[t] = now; return 0; }
     if (now - g_mutePendAt[t] < MUTE_SETTLE_MS) return 0;
     g_mutePend[t] = 0;

@@ -110,7 +110,7 @@ Offsets that changed from FL 25.2.3.5171 are marked with the old value in bracke
 | arrangement `+0x14` | | clip array object; clip record `0x58` [`0x50`] bytes: `+0xc` track (499 = track 1), `+0x20` id | arrangement ctor `0x12e3230` |
 | arrangement `+t*0x114` | | playlist track `t` (1..500): name `+0x24`, color `+0x2c`; `+0x24+180` link type (1 = mixer-linked audio track, 3 = channel-linked instrument track), `+0x24+184` mixer track | `PLTRACK_VA` `0x12e60f0`, `sub_12A4030` |
 | `PLFORM_VA` / `PLREFRESH_VA` | `0x15e35c8` / `0xe39560` | playlist form / `RefreshPlaylist(form)` | |
-| `ARR_MARKERS` | `0x21c48` | arrangement: marker dynarray, record `0x34`: pos `+0`, action `+4` (8 = time signature), name `+8`, num/den `+0x10/+0x11` | `0x12d88c0` |
+| `ARR_MARKERS` | `0x21c48` | arrangement: marker dynarray, record `0x34`: pos `+0`, action `+4` (8 = time signature), name `+8`, num/den `+0x10/+0x11`; the rest is FL's own (its refresh writes `+0x14`, `+0x18`; an .flp keeps none of it: never hashed or sent, `MARK_DATA`) | `0x12d88c0` |
 | `MARKADD_VA` | `0x10637c0` | `MarkerListAdd(&list, pos, name, action, num, den)` | |
 | `MARKREFRESH_VA` | `0xe53810` | `MarkersChanged(form)` (`0xe3feb0` does the same plus an overlap dialog: avoid) | |
 | `MARKTYPE_VA` | `0x1054280` | -> RTTI of the marker dynarray (`0x1054288`). The engine dereferences the slot, as FL's own code does (`MarkerListAdd` `0x10637e3: mov rdx, [rip -> 1054280]`): no code addresses the RTTI itself, so only the slot can be signed | `MarkerListAdd` |
@@ -322,6 +322,13 @@ How flim keeps it local (engine `solo_*`, `mute_*`):
   writes `+0x1c` while soloed) and nothing goes out ("MUTE track n changed just before a solo here").
   Test: `solo`'s "mute just before a solo" (failed on the previous engine). ponytail: a real mute click less
   than 0.4 s before an unrelated solo is put back too.
+- `+0x1c` isn't stable while soloed either: soloing one track after another, or soloing again before the last
+  unsolo's put-back, makes FL save "before the solo" again from tracks still muted by the last solo (or all
+  enabled by FL's unsolo). Read as the shared mute, that went out 1.9 s later (`SOLO_HOLD_MS` + settle) as
+  everyone's mutes: the user's log 2026-12-09, tracks 1-7 sent while soloed, then the others' FLs sending theirs
+  ("solo half working", mutes reverting). Nothing here is a mute edit while soloed (a mute click ends FL's
+  solo), and the hold starts again when the unsolo's put-back goes out. Test: `solo`'s "re-solo" (A's `+0x1c`
+  changed under its solo: the previous engine sent 3 mutes and B's mixer changed).
 - A project snapshot (join, re-sync, backup) has none of the leader's solo: `project_snapshot` puts
   each track's `+0x1c` into bit 8 of event 236 and clears `0x1000`. Checked by restarting B while A
   had a track soloed: B came in with the shared mutes and no solo.
