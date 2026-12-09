@@ -198,6 +198,7 @@ static void notes_merge_stale(void);
 static void glow_changed(int pl, int ctx, int g, const unsigned char *old, unsigned no, const unsigned char *now, unsigned nn, uint32_t glow);
 static void glow_param(uint32_t id, uint32_t glow);
 static void glow_update(void);
+static HWND unit_form(int unit, int a, int b);
 static COLORREF cursor_color(const char *id);
 static wchar_t *dstr_keep(const wchar_t *s);
 static int int_after(const char *p, const char *end, const char *key, int *out);
@@ -933,6 +934,11 @@ typedef struct {
     int pcount;              //   its params worth watching
     void *pcAsked;           // count requested from the main thread for this instance, at:
     DWORD pcAskedAt;
+    void *edisonInst;        // plugin instance `edison` was read for (from its saved state)
+    int edison;              //   it's Edison: its state goes out when the person is done with it (do_snap)
+    DWORD heldAt;            // a state of ours held back (Edison not done yet) at this tick, 0 = none
+    uint64_t heldHash;       //   the state that check saved (0: none saved); the same one next time goes out
+    const char *heldWhy;     //   why (logged when it changes)
 } Unit;
 
 #define BURST_PARAMS     8       // params of one unit changing in one poll tick = preset load
@@ -944,6 +950,7 @@ typedef struct {
 #define INPUT_RECENT_MS  5000    // "someone is using FL": gate for sweeps (state sends: unit_touched)
 #define SWEEP_MS         700     // one round-robin state check per this interval
 #define STRUCT_MS        500     // channel list / plugin identity scan interval
+#define HELD_RECHECK_MS  1500    // a held state (Edison) is checked again this often
 
 static Unit g_chU[MAX_CH];
 static Unit g_fxU[MAX_MIX][MAX_FX_SLOTS];
@@ -1546,10 +1553,38 @@ static void send_unit(const char *kind, int unit, int a, int b, const unsigned c
     }
 }
 
+// Edison keeps its whole recording in its state, so every edit in it sent that to everyone and reloaded their
+// Edison every second or two. Its state goes out when the person is done with it: its window closed, FL not
+// playing, and the same state on two checks HELD_RECHECK_MS apart (nothing still recording or rendering into it:
+// a declip, a stem split). Until then the check is held and taken again (schedule_units). ponytail: someone
+// else's Edison state arriving meanwhile replaces ours unsent (no plugin lock is held while it waits).
+static int plugname_edison_cb(void *ctx, int id, const unsigned char *p, size_t n, size_t at, size_t end) {
+    (void)at; (void)end;
+    if (id != EV_PLUGNAME) return 1;
+    *(int *)ctx = n >= 12 && memcmp(p, L"Edison", 12) == 0 && (n < 14 || !*(const wchar_t *)(p + 12));
+    return 0;
+}
+static const char *edison_busy(const QItem *it) {
+    if (unit_form(it->unit, it->a, it->b)) return "its window is open";
+    if (fl_playing()) return "FL is playing";
+    return NULL;
+}
+static void unit_hold(Unit *u, const QItem *it, uint64_t h, const char *why) {
+    if (!u->heldAt || why != u->heldWhy) logmsg("PLUG %s %d/%d (Edison): its state waits until it's done (%s)", it->unit == U_CH ? "ch" : "fx", it->a, it->b, why);
+    u->heldWhy = why;
+    u->heldAt = GetTickCount();
+    if (h) u->heldHash = h;
+}
+
 static void do_snap(const QItem *it) {
     Unit *u = unit_ptr(it->unit, it->a, it->b);
     size_t n = 0;
+    const char *why;
     if (!u) return;
+    if (it->mode == SNAP_IF_DIFF && u->edison && u->edisonInst == plugin_inst(unit_obj(it->unit, it->a, it->b)) && (why = edison_busy(it)) != NULL) {
+        unit_hold(u, it, 0, why);                  // (not saved meanwhile: a recording is big)
+        return;
+    }
     if ((it->mode == SNAP_IF_DIFF || it->mode == SNAP_BASELINE) && it->gen != g_structGen) {
         // queued before channels or tracks moved: moved units have no baseline (hash 0), and a check
         // would take their index-dependent state for an edit to send. A silent baseline comes later.
@@ -1590,6 +1625,16 @@ static void do_snap(const QItem *it) {
     case SNAP_RESEND:  send = 1; break;
     default: break;
     }
+    {
+        void *inst = plugin_inst(unit_obj(it->unit, it->a, it->b));
+        if (inst != u->edisonInst) { u->edisonInst = inst; u->edison = 0; flp_walk(d, n, plugname_edison_cb, &u->edison); }
+    }
+    if (send && it->mode == SNAP_IF_DIFF && u->edison && ((why = edison_busy(it)) != NULL || h != u->heldHash)) {
+        unit_hold(u, it, h, why ? why : "its state is still changing");
+        free(d);
+        return;
+    }
+    u->heldAt = 0; u->heldHash = 0;
     if (send) {
         if (!plug_lock_send(it->unit, it->a, it->b, key, sizeof(key))) {
             // someone else is editing this plugin: put back the state everyone agreed on
@@ -1662,6 +1707,7 @@ static void do_load(const QItem *it) {
     Unit *u = unit_ptr(it->unit, it->a, it->b);
     void *obj = unit_obj(it->unit, it->a, it->b);
     if (!u || !obj) { logmsg("LOAD: no target unit=%d %d/%d", it->unit, it->a, it->b); return; }
+    u->heldAt = 0; u->heldHash = 0;              // someone else's state replaces one of ours still held
     size_t n = 0, m = 0;
     unsigned char *in = read_file(it->path, &n), *own;
     LinkFix lf;
@@ -6396,11 +6442,16 @@ static void glow_paint(int pl, DWORD now) {
 typedef struct { HWND target, ov; COLORREF c; DWORD at; } FrameGlow;
 static FrameGlow g_frame[FRAME_MAX];
 
-static HWND form_hwnd(void *obj) {
+#define FX_FORMREF  0xb8          // mixer slot object: an object whose +8 is its plugin window, NULL while closed (Edison, OTT)
+// A channel's or mixer slot's plugin window while it's open, else NULL.
+static HWND unit_form(int unit, int a, int b) {
+    void *obj = unit_obj(unit, a, b);
     HWND h = NULL;
     if (!obj) return NULL;
     __try {
-        char *form = *(char **)((char *)obj + CHAN_FORM);
+        char *form = NULL;
+        if (unit == U_CH) form = *(char **)((char *)obj + CHAN_FORM);
+        else { char *r = *(char **)((char *)obj + FX_FORMREF); if (r) form = *(char **)(r + 8); }
         if (form) h = (HWND)(uintptr_t)*(uint32_t *)(form + ED_HWND);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
     return h && IsWindow(h) && wnd_class_is(h, "TPluginForm") && IsWindowVisible(h) ? h : NULL;
@@ -6423,11 +6474,11 @@ static void glow_param(uint32_t id, uint32_t glow) {
     DWORD now = GetTickCount();
     if (!glow || IS_MUTE_ID(id) || (id >= 0x40000000u && id < 0x70000000u)) return;   // mute bits, tempo etc.
     if (id < 0x40000000u) {
-        h = form_hwnd(chan_obj((int)(id >> 16)));
+        h = unit_form(U_CH, (int)(id >> 16), 0);
         if (!h && (id & 0xFFFF) < REC_PLUG_FIRST) h = find_form("TStepSeqForm");
     } else {
         int un, t, sl;
-        if (unit_of_id(id, &un, &t, &sl)) h = form_hwnd(fx_obj(t, sl));
+        if (unit_of_id(id, &un, &t, &sl)) h = unit_form(U_FX, t, sl);
         if (!h) h = find_form("TFXForm");
     }
     if (!h) return;
@@ -8323,6 +8374,12 @@ static int install_mainthread_hook(void) {
     g_mainTid = tid;
     g_hook = SetWindowsHookExW(WH_GETMESSAGE, getMsgHook, g_hinst, tid);
     g_hookCwp = SetWindowsHookExW(WH_CALLWNDPROC, callWndHook, g_hinst, tid);
+    // A Direct3D plugin editor (Serum 2, OTT, ...) makes DXGI put a WH_GETMESSAGE hook on FL's main thread. A plugin
+    // unloaded before its swap chain is released takes d3d11.dll and dxgi.dll with it and leaves that hook behind:
+    // FL dies on its next message, in unloaded dxgi.dll. A crash dump (2026-12-08) had it inside a project reload
+    // run from the task window, so running tasks outside the hook isn't enough. Kept loaded (never freed), the
+    // leftover hook runs real code.
+    if (!LoadLibraryW(L"dxgi.dll")) logmsg("dxgi.dll couldn't be loaded (%lu): a Direct3D editor's leftover hook can crash FL", GetLastError());
     char cls[128] = { 0 }; GetClassNameA(h, cls, sizeof(cls));
     logmsg("main window %p class=%s tid=%lu hook=%p", (void *)h, cls, tid, (void *)g_hook);
     return g_hook ? 0 : -1;
@@ -8444,6 +8501,9 @@ static void schedule_units(DWORD now) {
         } else if (u->baselineAt && (LONG)(now - u->baselineAt) >= 0) {
             u->baselineAt = 0;
             enqueue_unit(T_SNAP, unit, a, b, SNAP_BASELINE, NULL);
+        } else if (u->heldAt && now - u->heldAt >= HELD_RECHECK_MS) {
+            u->heldAt = now;                         // (do_snap sets it again while it still waits)
+            enqueue_unit(T_SNAP, unit, a, b, SNAP_IF_DIFF, NULL);
         }
     }
     // Round-robin sweep: catches state changes that touch no params (e.g. Serum wavetables).

@@ -421,6 +421,20 @@ flim's `state_hash` ignores those bytes (opening, moving or resizing an editor i
 never opens, closes, moves or resizes our windows). Before this, opening an editor sent the whole state
 and took the plugin lock.
 
+**Edison.** Its state (event 201 `Edison`) holds its whole recording, and work in its window changes it
+without params, so every window check sent it and reloaded everyone's Edison every second or two (a
+member's log: eight reloads in 33 s, and their own clicks snapped back under the sender's plugin lock).
+Now `do_snap` holds an Edison change until the person is done: its window closed, FL not playing, and the
+same state on two checks `HELD_RECHECK_MS` (1.5 s) apart, so nothing is still recording or rendering into
+it (declip, stem split). While the window is open it isn't even saved. `schedule_units` takes held checks
+again. A newly added Edison still goes out at once (`SNAP_FORCE`). Not covered: someone else's Edison state
+arriving meanwhile replaces ours unsent, and a receiver's Edison still reloads whatever it is doing.
+
+**A plugin's window from its object** (`unit_form`): a channel's at `+0x150` -> form; a mixer slot's at
+`+0xb8` -> `+0x8` -> form (NULL while closed); the form's `+0x45c` is the `TPluginForm` HWND. Found with
+Edison and OTT open by scanning two pointer levels for that HWND. The effect path used `+0x150` too and
+always missed, so a knob turned in an open effect window lit the mixer instead.
+
 **Zip entry times inside saved states.** Some plugins keep their state as a zip archive: Kilohearts'
 (kHs Gate, kHs Compactor) is one `state.json` entry, deflated, with a data descriptor, inside FL's VST
 wrapper record 53. Every entry carries its save time, DOS time + date in 2 s steps, in its local header
@@ -1141,7 +1155,13 @@ target REC id, `+0x14` flags (8 internal, 4 MIDI, 2 smoothing), `+0x18` smoothin
   (`WM_COPYDATA`) and runs the arrows' timer; flim draws nothing else into FL's UI. **Never destroy a plugin inside a `WH_GETMESSAGE`
   hook:** with a GPU-drawn editor (Xfer OTT, ...) FL later dies in unloaded `dxgi.dll` (event log:
   faulting module `dxgi.dll_unloaded`, offset `0x52b9`) because a DXGI hook is left dangling in the
-  hook chain.
+  hook chain. That isn't the only way: a dump from 2026-12-08 (26.11.06, a member reloading the leader's
+  project with Serum 2 in it) crashed in unloaded `dxgi.dll` + `0x41ba0` inside FL's project load, run from
+  the task window: `task_proc` -> `run_task` -> `do_projload` -> FL's load -> `loadpreset_detour` -> FL ->
+  `PeekMessage(PM_NOREMOVE)` -> DXGI's leftover `WH_GETMESSAGE` hook (its arguments: code 0, wParam 0, a
+  `MSG`). DXGI hooks the thread for a swap chain's window; a plugin unloaded before its swap chain is
+  released unloads `d3d11.dll` and `dxgi.dll` with the hook still set. The engine now loads `dxgi.dll`
+  itself at start and never frees it, so such a hook runs real code.
 - `SONGLOCK` (`0x15e3d40` -> the `CRITICAL_SECTION` at `0x16b6aa8`) guards markers, the time signature
   and mixer structure, and is also the lock the **audio render** holds: `sub_D0D4C0` (render a buffer,
   thread proc `sub_5251B0`) -> `sub_CF4250` runs the mixing jobs (`sub_666A30`: job start `vmt+16`,
@@ -1430,8 +1450,9 @@ goes the same way (`notes_merge_repair`). A clone's notes go out as a full state
 `do_clips` / merge compare before and after (`glow_changed`), params go to `glow_param`; `glow_update` runs on CUR_TIMER.
 Hidden while FL is minimized or Show cursors is off, and where another window covers the spot (FLIM_CURSOR_NOCOVER=1 for tests).
 
-- A channel's or effect's plugin window: object +0x150 -> form, form +0x45c -> HWND (`CHAN_FORM`). Upstream's +0xb8 is
-  FL 25's; in FL 2026 it holds an object whose +0x45c stays 0. Found with the window open by walking the channel's offsets.
+- A channel's plugin window: object +0x150 -> form, form +0x45c -> HWND (`CHAN_FORM`). Upstream's +0xb8 is FL 25's; on a
+  channel in FL 2026 it holds an object whose +0x45c stays 0. Found with the window open by walking the channel's offsets.
+  A mixer slot's is one step further: +0xb8 -> +0x8 -> form (`unit_form`, section 5).
 - FL 2026's form classes under the main form: `TStepSeqForm` (channel rack), `TFXForm` (mixer), `TEventEditForm`.
 - `client/dev/live_test.py` `merge` needs a session in merge mode (`FLIM_NOTES_MODE=merge` on the FL that creates it, else
   skipped). The whole suite passes in both modes. The tests read the log; how the glow looks has to be checked by eye.

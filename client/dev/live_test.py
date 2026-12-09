@@ -227,6 +227,33 @@ def t_vst_remove():
     a.call(0xf54760, a.mkstr(DELETE_FST), 48, fx_slot(a, 1, 0), 0)
     check('VST removed (fx.clear)', lambda: has_plug(a, 1), lambda: has_plug(b, 1), wait=6)
 
+# Edison keeps its recording in its state: it goes out once A is done with it (window closed, FL stopped, the
+# state settled), not on each edit. Its two plugin-database presets stand in for edits.
+EDISON_FSTS = [os.path.join(os.environ['USERPROFILE'], r'Documents\Image-Line\FL Studio\Presets\Plugin database', p, 'Edison.fst')
+               for p in (r'Installed\Effects\Fruity', r'Effects\Misc')]
+def t_edison():
+    if not all(map(os.path.exists, EDISON_FSTS)): print('   (no Edison presets: edison skipped)'); return
+    slot = fx_slot(a, 1, 1)
+    show = lambda on: a.call(va(a, a.q(a.q(slot) + 0xE0)), slot, on)
+    def sent(pos): return sum('PLUG sent plug.state unit=fx 1/1' in l for l in log_since(pos, A))
+    def held(pos, why): return any('fx 1/1 (Edison): its state waits' in l and why in l for l in log_since(pos, A))
+    if has_plug(a, 1, 1): a.call(0xf54760, a.mkstr(DELETE_FST), 48, slot, 0); time.sleep(4)   # a new Edison, not a preset change
+    a.call(0xf54760, a.mkstr(EDISON_FSTS[0]), 48, slot, 0)
+    check('edison: added: B has it at once', lambda: has_plug(b, 1, 1), lambda: 1, wait=12)
+    time.sleep(3)
+    for k, why in enumerate(('window is open', 'FL is playing')):
+        pos = os.path.getsize(LOG)
+        if k: space(A)
+        a.call(0xf54760, a.mkstr(EDISON_FSTS[1 - k]), 48, slot, 0); time.sleep(1)   # (a preset load opens its window)
+        show(1 - k); time.sleep(6)
+        check('edison: %s: nothing sent' % why, lambda: sent(pos), lambda: 0, wait=0)
+        check('edison: %s: held, and says why' % why, lambda: held(pos, why), lambda: True, wait=0)
+        if k: space(A); check('edison: FL stopped', lambda: a.d(a.a(PLAYING)), lambda: 0, wait=5)
+        else: show(0)
+        check('edison: done: sent once', lambda: sent(pos), lambda: 1, wait=10)
+    a.call(0xf54760, a.mkstr(DELETE_FST), 48, slot, 0)
+    check('edison: removed', lambda: has_plug(b, 1, 1), lambda: 0, wait=6)
+
 def t_patop_insert():
     a.call(0x12d0fc0, 3, a.mkstr('P3')); time.sleep(1.5)
     closer(A); patop(a, 0x118, 2, 0, 0, 0, 0)                   # insert before pattern 2
@@ -1515,14 +1542,16 @@ def t_glow():
     pos = os.path.getsize(LOG)
     i = mix_id(2, 0x1fc0); rec_set(a, i, (rec_get(a, i) + 1234) % 12800)
     check('glow: a knob lights up its window', lambda: logged(pos, B, 'GLOW knob', 6), lambda: True, wait=0)
-    # a channel's and an effect's open plugin window: the object's CHAN_FORM (+0x150) -> form, its +0x45c -> the window
+    # a channel's and an effect's open plugin window (unit_form): a channel's +0x150 -> form, a mixer slot's +0xb8 -> +0x8 -> form;
+    # the form's +0x45c is the window
     import ctypes
     u = ctypes.windll.user32
     def forms(): return [k for q, h, cl, ti in fl.windows((A,)) for k, cc in [(h, cl)] + fl.children(h) if cc == 'TPluginForm' and u.IsWindowVisible(k)]
     objs = [('channel', chans(a)[0])] + ([('effect', fx_slot(a, 1, 0))] if has_plug(a, 1, 0) else [])
     for what, o in objs:
         was = forms(); show = va(a, a.q(a.q(o) + 0xE0)); a.call(show, o, 1); time.sleep(1.5)
-        h = a.d(a.q(o + 0x150) + 0x45c)
+        form = a.q(o + 0x150) if what == 'channel' else a.q(a.q(o + 0xb8) + 8)
+        h = a.d(form + 0x45c)
         check("glow: %s's plugin window is at the offset" % what, lambda: h in forms() and h != 0, lambda: True, wait=0)
         if h not in was: a.call(show, o, 0)
     time.sleep(1)
