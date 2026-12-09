@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { WebSocket } from "ws";
 import { AdminAction, LOCK_TTL_MS, NotesMode, Op, PeerInfo, Role, ServerMsg, UnitKey, UserInfo } from "./protocol";
 
@@ -8,7 +9,11 @@ export interface Client {
   alive: boolean; // for ping/pong liveness
   sync?: boolean; // sync-only: gets everything, nothing of theirs is relayed
   ip: string; // the address it connects from (IP bans)
+  wantsToken?: boolean; // CAP_TOKEN: it keeps a token to come back as itself
+  token?: Buffer; // sha256 of the last token it was given
 }
+
+const sha256 = (v: string) => crypto.createHash("sha256").update(v, "utf8").digest();
 
 // IP bans: every session on this server, until let back in (or the server restarts). Also by id and name.
 const ipBans = new Map<string, UserInfo & { ip: string }>();
@@ -92,6 +97,34 @@ export class Session {
   add(client: Client): void {
     for (const b of this.syncs.values()) if (matches(b, client.user)) client.sync = true; // sync-only sticks
     this.clients.add(client);
+    this.greet(client);
+  }
+
+  // Whoever in the session has this id (ids are unique in a session: server.ts checks with resumeOk).
+  byId(id: string): Client | undefined {
+    for (const c of this.clients) if (c.user.id === id) return c;
+    return undefined;
+  }
+  // Does a join with prev's id bring the token prev was last given? (protocol.ts CAP_TOKEN)
+  resumeOk(prev: Client, given: unknown): boolean {
+    return !!prev.token && typeof given === "string" && crypto.timingSafeEqual(sha256(given), prev.token);
+  }
+  // prev came back on a new connection (resumeOk): it carries on as prev (role, sync-only, place in line to lead);
+  // the old connection is closed. Its locks go, as on any disconnect: the client let go of them when it dropped.
+  resume(prev: Client, ws: WebSocket, ip: string, wantsToken: boolean): void {
+    const old = prev.ws;
+    Object.assign(prev, { ws, ip, alive: true, wantsToken });
+    old.close(4005, "replaced"); // (its close finds no client of its own: remove() is a no-op)
+    this.dropLocks(prev.user.id);
+    this.greet(prev);
+  }
+
+  private greet(client: Client): void {
+    if (client.wantsToken) {
+      const token = crypto.randomBytes(32).toString("hex");
+      client.token = sha256(token);
+      send(client.ws, { t: "token", token });
+    } else client.token = undefined;
     send(client.ws, { t: "welcome", session: this.code, role: client.role, you: client.user, peers: this.peers(), notes: this.notes });
     send(client.ws, { t: "snapshot", flp: this.flp, epoch: this.epoch });
     send(client.ws, { t: "lock_state", locks: [...this.locks].map(([key, l]) => ({ key, owner: l.owner })) });

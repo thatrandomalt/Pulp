@@ -95,7 +95,14 @@ server password percent-encoded in an `x-pulp-password` header (401 if wrong, 42
 pulp-rooms 1
 <name>\t<people>\t<max people>\t<1 if it has a password>
 ```
-Pulp's built-in host has no `/rooms` and ignores `room_password`. `npm run build && npm test` runs the rooms test.
+Pulp's built-in host has no `/rooms` and ignores `room_password`. `npm run build && npm test` runs the rooms and
+identity tests (`node test/identity_test.js ../client/dev/harness/t_host.exe` runs the second on the built-in host).
+
+**Who is who.** Ids are on everyone's people list, so an id alone proves nothing. A client that sends
+`"caps":[…,"token"]` gets `{"t":"token","token":<64 hex>}` before `welcome`, a new one on every join, only to itself.
+While its id is in the session, a join with that id must bring the last token as `"resume"`: it then carries on as
+that person (role, sync-only; its locks are released) and the old connection is closed (code 4005). Otherwise
+`{"t":"error","code":"id_taken"}` and close code 4006. An id nobody in the session has is free to take, as a member.
 
 **Merging notes.** When `join_room` creates a room, `"notes":"merge"` makes it merge notes two people edit at once
 (default `"lock"`); `welcome` tells everyone with its `notes` field. Clients that can merge send

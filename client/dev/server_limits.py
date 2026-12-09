@@ -26,7 +26,9 @@ class Ws:
         h = bytes([0x81, 0x80 | len(d)]) if len(d) < 126 else bytes([0x81, 0xfe]) + struct.pack('>H', len(d))
         try: self.s.sendall(h + m + bytes(c ^ m[i & 3] for i, c in enumerate(d)))
         except OSError: self.closed = True
-    def join(self, uid, pw=PW, room='PULP'): self.send({'t': 'join_room', 'room': room, 'password': pw, 'user': {'id': uid, 'name': uid}})
+    def join(self, uid, pw=PW, room='PULP', resume=None):
+        self.send({'t': 'join_room', 'room': room, 'password': pw, 'caps': ['token'], 'user': {'id': uid, 'name': uid}, **({'resume': resume} if resume else {})})
+    token = property(lambda self: next((m['token'] for m in self.got if m.get('t') == 'token'), None))
     def pump(self, secs=1.0):
         self.s.settimeout(0.2); t0 = time.time()
         while time.time() - t0 < secs and not self.closed:
@@ -59,8 +61,8 @@ for i in range(MAXP):
 check('%d people get in' % MAXP, all(not w.closed and 'full' not in w.codes() for w in people), [w.codes() for w in people])
 x = Ws(); x.join('extra'); x.pump(1.5)
 check('the next one is refused: full', 'full' in x.codes(), x.codes()); x.close()
-r = Ws(); r.join('p1'); r.pump(1.0)
-check('someone inside reconnecting still gets in', 'full' not in r.codes() and not r.closed, r.codes()); r.close()
+r = Ws(); r.join('p1', resume=people[1].token); r.pump(1.0)
+check('someone inside reconnecting (with their token) still gets in', 'full' not in r.codes() and not r.closed, r.codes()); r.close()
 for w in people: w.close()
 time.sleep(1)
 

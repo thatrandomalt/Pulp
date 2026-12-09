@@ -1417,6 +1417,26 @@ and keeps a sync-only FL's edits to itself. Protocol: `server/README.md`, "Host 
   carries `leaderControls` (host.c: pulp.ini `host_leaderctl`, only when the hosting PC doesn't join; the
   Node server: always). The engine forwards each `presence` / `welcome` to Pulp's window as `GUI_PEOPLE`
   (`on_peers`) and the window decides what to enable; the server checks again.
+- **Who is who (ids and tokens, 2026-12-09).** Both servers key everything to the id the client picks
+  (`g_myId`): the leader (`leaderId` / `s->leader`), lock owners, `admin` targets, the engine's "is that me" in
+  `presence`. Ids are on everyone's people list, so until then anyone with the room password could join with
+  the leader's id: on the Node server that gave them the leader's host controls (checked by id); on the
+  built-in host two connections shared the id, and the host's own controls for that row hit the newer one.
+  Now an id is bound to a secret: the engine sends `"caps":["notes.merge","token"]`, and the server answers
+  `{"t":"token","token":<64 hex, 256 bits>}` before `welcome` (a new one on every join, sha256 kept per
+  connection: session.ts `greet`, host.c `session_add`). A join whose id is still in the session must bring
+  the last token as `"resume"`: the new connection carries on as that person (role, sync-only; locks
+  released, as the engine forgot them with the old connection: `locks_forget`) and the old one is closed
+  (4005; Node keeps the same `Client` object, so its place in line to lead too). No token or a wrong one:
+  `error` `id_taken`, close 4006. An id nobody in the session has is free to take (as a member): roles stay
+  with whoever has them. Clients without the cap get no token (old engines would log it) and can't resume:
+  they rejoin once the server has dropped their old connection. The engine keeps the token in
+  `g_resumeTok`, only for the server URL + room it came from (`g_resumeFor`), takes the `token` message in
+  `netThread` before `inbox_msg` (never logged), and sends it as `resume` on Connect. So a leader whose
+  connection dropped without the server noticing (it pings every 15 s) gets its role back on Connect; one
+  the server already dropped had its role passed on, as before. The id itself is now `fl-<pid>-<16 hex>`
+  from `BCryptGenRandom` (was `rand()`). Test: `server/test/identity_test.js` (both servers; the built-in
+  host via `client/dev/harness/t_host.exe`).
 - **Give host** swaps the roles and sends `presence`, the same message as when a leader leaves. The engine's
   presence handler already made `g_isLeader` follow the roles (the leave case); it now also notices a leader
   that is still there but lost the role (`in_peers`: in `peers`, not in `banned`) and tells both sides. No
@@ -1434,7 +1454,7 @@ and keeps a sync-only FL's edits to itself. Protocol: `server/README.md`, "Host 
 - **Remove / IP ban.** The server sends `error` `kicked` and closes. The engine takes the message for the
   status and the popup (`g_kicked`: "you can't join again unless the host lets you back in"); there is no
   auto-reconnect to stop. Bans match the id, or the name (case-insensitive: a restarted FL has a new
-  `fl-<pid>-<rand>` id), and for IP bans also the address (host.c: `getpeername`, `::ffff:` stripped;
+  `fl-<pid>-<16 hex>` id), and for IP bans also the address (host.c: `getpeername`, `::ffff:` stripped;
   Node: the socket's, or `Fly-Client-IP` on fly.io). Kicks belong to the session, IP bans to the server.
   Addresses never go out in `presence`. On one PC every test FL has the same address: unban promptly.
 

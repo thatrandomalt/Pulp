@@ -4187,6 +4187,9 @@ static volatile LONG g_kicked;     // ...because the host removed us (host contr
 // welcome / presence: "Connected to <server> · leader · 3 people"
 // The room on the server: PULP unless Pulp's room browser or PULP_ROOM says otherwise.
 static char g_room[64] = "PULP", g_roomPw[256];
+// The server's secret for our id (its "token" message; server/src/protocol.ts CAP_TOKEN) and the server + room it is
+// for: a reconnect there sends it back as "resume", to carry on as ourselves (leader, sync-only). Never logged.
+static char g_resumeTok[80], g_resumeFor[600];
 static void room_set(const char *room) {            // room goes into JSON unescaped: keep it simple
     int i, o = 0;
     for (i = 0; room && room[i] && o < (int)sizeof(g_room) - 1; i++)
@@ -9577,7 +9580,7 @@ static void handle_msg_body(const char *m) {    uint32_t id, v;
         if (strstr(m, "\"code\":\"bad_password\"")) strcpy_s(g_netErr, sizeof(g_netErr), "Wrong password");
         if (strstr(m, "\"code\":\"bad_room_password\"")) strcpy_s(g_netErr, sizeof(g_netErr), "Wrong room password");
         if (strstr(m, "\"code\":\"full\"") || strstr(m, "\"code\":\"notes_merge\"") || strstr(m, "\"code\":\"too_many\"") || strstr(m, "\"code\":\"too_many_failures\"") ||
-            strstr(m, "\"code\":\"rate\"") || strstr(m, "\"code\":\"join_timeout\""))   // the server's limits: it hangs up next
+            strstr(m, "\"code\":\"rate\"") || strstr(m, "\"code\":\"join_timeout\"") || strstr(m, "\"code\":\"id_taken\""))   // the server's limits: it hangs up next
             json_str(m, "\"msg\":\"", g_netErr, sizeof(g_netErr));
         if (strstr(m, "\"code\":\"kicked\"")) {             // removed by the host: the server hangs up next
             json_str(m, "\"msg\":\"", g_netErr, sizeof(g_netErr));
@@ -12358,7 +12361,7 @@ static DWORD WINAPI netThread(LPVOID p) {
     NetReq *r = (NetReq *)p;
     NetUrl u;
     NetConn c;
-    char err[200], name[2 * sizeof(g_myName)], pw[1600], roomPw[1600], hello[4096];
+    char err[200], name[2 * sizeof(g_myName)], pw[1600], roomPw[1600], hello[4096], resume[120] = "", tokFor[sizeof(g_resumeFor)];
     unsigned char *buf = NULL;
     DWORD cap = 0, len = 0;
 
@@ -12386,11 +12389,13 @@ static DWORD WINAPI netThread(LPVOID p) {
     json_esc(g_myName, name, sizeof(name));
     json_esc(r->pw, pw, sizeof(pw));
     json_esc(g_roomPw, roomPw, sizeof(roomPw));
+    sprintf_s(tokFor, sizeof(tokFor), "%s\n%s", r->url, g_room);
+    if (g_resumeTok[0] && strcmp(tokFor, g_resumeFor) == 0) sprintf_s(resume, sizeof(resume), ",\"resume\":\"%s\"", g_resumeTok);
     sprintf_s(hello, sizeof(hello),
-        "{\"t\":\"join_room\",\"room\":\"%s\",\"password\":\"%s\",\"room_password\":\"%s\",\"caps\":[\"notes.merge\"],\"notes\":\"%s\",\"user\":{\"id\":\"%s\",\"name\":\"%s\"}}",
-        g_room, pw, roomPw, g_wantMerge ? "merge" : "lock", g_myId, name);
+        "{\"t\":\"join_room\",\"room\":\"%s\",\"password\":\"%s\",\"room_password\":\"%s\",\"caps\":[\"notes.merge\",\"token\"]%s,\"notes\":\"%s\",\"user\":{\"id\":\"%s\",\"name\":\"%s\"}}",
+        g_room, pw, roomPw, resume, g_wantMerge ? "merge" : "lock", g_myId, name);
     ws_send(hello);
-    SecureZeroMemory(hello, sizeof(hello)); SecureZeroMemory(pw, sizeof(pw)); SecureZeroMemory(roomPw, sizeof(roomPw));
+    SecureZeroMemory(hello, sizeof(hello)); SecureZeroMemory(pw, sizeof(pw)); SecureZeroMemory(roomPw, sizeof(roomPw)); SecureZeroMemory(resume, sizeof(resume));
     logmsg("joining room %s as %s (%s)", g_room, g_myName, g_myId);
     if (!InterlockedExchange(&g_pollStarted, 1)) CreateThread(NULL, 0, pollThread, NULL, 0, NULL);
 
@@ -12409,7 +12414,16 @@ static DWORD WINAPI netThread(LPVOID p) {
         len += got;
         if (type == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE || type == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE)
             continue;                               // more of the same message follows
-        if (type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) { buf[len] = 0; inbox_msg((char *)buf); }
+        if (type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
+            buf[len] = 0;
+            if (strncmp((char *)buf, "{\"t\":\"token\",\"token\":\"", 22) == 0) {   // ours alone: kept for a reconnect, never logged
+                if (r->gen == g_netGen) {
+                    json_str((char *)buf, "\"token\":\"", g_resumeTok, sizeof(g_resumeTok));
+                    strcpy_s(g_resumeFor, sizeof(g_resumeFor), tokFor);
+                }
+                SecureZeroMemory(buf, len);
+            } else inbox_msg((char *)buf);
+        }
         len = 0;
     }
 
@@ -12699,7 +12713,6 @@ static void sync_off_idle(void) {
 // ---------------- boot ----------------
 static DWORD WINAPI engineMain(LPVOID p) {
     (void)p;
-    srand(GetTickCount() ^ GetCurrentProcessId());
     logmsg("=== Pulp v." PULP_VERSION " - engine v4.7 (connect button + wss; params + plugin state + channels + native move + fx clear + notes + project files + playlist clips + unit locks + names/colors/routing + plugin locks + samples + markers/time signature + pattern markers/time signatures + pattern ops + plugin samples + focus + tempo/EQ/slot mix + per-channel/per-track locks + sample placeholders + plugin window checks + joined song folder/zip + mixer track insert/delete) loaded ===");
 
     HMODULE fl = NULL;
@@ -12806,7 +12819,11 @@ static DWORD WINAPI engineMain(LPVOID p) {
             SetEnvironmentVariableW(L"PULP_ROOM_PASSWORD", NULL);    // not left in FL's environment
             SecureZeroMemory(wr, sizeof(wr));
         }
-        sprintf_s(g_myId, sizeof(g_myId), "fl-%lu-%u", GetCurrentProcessId(), (unsigned)rand());
+        {   // our id in sessions: everyone sees it, so only the server's token (g_resumeTok) makes it ours
+            unsigned long long r = 0;
+            BCryptGenRandom(NULL, (PUCHAR)&r, sizeof(r), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+            sprintf_s(g_myId, sizeof(g_myId), "fl-%lu-%016llx", GetCurrentProcessId(), r);
+        }
         g_plugLockMs = pulpcfg_lock_s() * 1000;
         backup_setting();
         g_logDetailed = pulpcfg_log_detailed();

@@ -20,6 +20,7 @@ Python 3 with `python -m pip install --user capstone pefile numpy`.
 | `survey.py` | which factory presets store sample paths in their plugin data, and in what layout. |
 | `harness/t_samples.c` | offline test of the plugin-data file path code: samples, an SF2 Player soundfont, a VST's own binary left alone (includes the engine source). `harness\build.bat`, then `t_samples.exe` -> `OK`. |
 | `harness/t_solo.c` | offline test of local solo against a fake mixer: synced mutes while soloed, mutes arriving meanwhile, a project snapshot without the solo, the two-pass mute check. `t_solo.exe` -> `OK`. |
+| `harness/t_host.c` | Pulp's built-in host (`launcher/host.c`) on its own (PORT, PULP_PASSWORD, leader controls on), for the server tests: from `server/`, `node test/identity_test.js ../client/dev/harness/t_host.exe`. |
 | `harness/t_groups.c` | offline test of per-channel / per-track sync (diff, merge, lock commit with two people in one pattern), sample placeholders, FL 2026's event escape, a joined project's song folder + zip, the mixer track insert / delete diff, the FL address signatures (on the installed DLL), big messages, state hashes across FL builds and zip entry times, and finding moved samples. `t_groups.exe` -> `OK`. |
 
 ## Typical session
