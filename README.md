@@ -8,7 +8,7 @@ samples) is kept in sync over the internet. It works a bit like [Drawpile](https
 
 Pulp started as a fork of [fckwader's flim](https://github.com/fckwader/flim), ported to FL Studio 2026, and
 was called flim until 26.12. It's free and open source under the Apache License 2.0: you can use, change and
-sell it, as long as you keep the credit (see [License](#license) and [Credits](#credits)).
+sell it, as long as you credit both Pulp and fckwader's flim (see [License](#license) and [Credits](#credits)).
 
 > 🚧 **Still missing features.** A few things don't sync yet, such as samples inside Kontakt.
 > See [What's synced](#whats-synced) for the full list.
@@ -473,6 +473,8 @@ server/                 pulp-server (Node.js + TypeScript, WebSocket + HTTP)
   src/                  server.ts (connections, password), session.ts (ordering, locks), protocol.ts,
                         blobs.ts (sample file store)
   Dockerfile            container image
+art/                    the orange logo by Kanomoly: Orange.ai and Orange.svg (the source artwork), pulp.png
+                        (rendered from the SVG; client/gen_icon.py makes the icon and FL's startup splash from it)
 ```
 
 ## Troubleshooting
@@ -514,14 +516,18 @@ server/                 pulp-server (Node.js + TypeScript, WebSocket + HTTP)
 - **[cashflowbeatz](https://github.com/cashflowbeatz)** wrote the note merging (`client/common/flim_notes_crdt.h`,
   used unchanged) and found fixes in upstream flim that Pulp adapted, such as big note edits getting dropped.
   The glow for others' edits is adapted from upstream flim too.
+- **Kanomoly** drew the orange logo (`art/`), which is Pulp's icon and FL startup splash.
 
 ---
 
 ## License
 
 Pulp is licensed under the [Apache License 2.0](LICENSE). In short: you can use it, change it, share it and sell
-it, but anything you pass on, whether Pulp or something built from it, must keep the [NOTICE](NOTICE) file with
-its credit, keep the license, and say what you changed.
+it, but anything you pass on, whether Pulp or something built from it, must keep the [NOTICE](NOTICE) file and
+the license, say what you changed, and credit both Pulp and flim, for example:
+
+> Based on Pulp by thatrandomalt (https://github.com/thatrandomalt/Pulp), which is based on flim by fckwader
+> (https://github.com/fckwader/flim).
 
 flim was published without a license, so the code Pulp took from it is still fckwader's, and
 `client/common/flim_notes_crdt.h` is still cashflowbeatz's. The Apache License covers what Pulp added and

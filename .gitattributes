@@ -1,0 +1,3 @@
+# The icon's source artwork: Illustrator is binary; the SVG is 27 MB of traced shapes, not worth diffing as text.
+*.ai binary
+art/*.svg -diff

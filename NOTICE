@@ -1,14 +1,22 @@
 Pulp
 Copyright 2026 thatrandomalt
 
-Pulp is licensed under the Apache License, Version 2.0 (see LICENSE). You may use,
-change and sell it. If you redistribute Pulp or a work based on it, keep this NOTICE
-file and the credit it gives (section 4(d) of the license), and say that you changed it.
+Pulp is based on flim by fckwader (https://github.com/fckwader/flim).
 
-Pulp started as a fork of flim by fckwader (https://github.com/fckwader/flim).
+Pulp is licensed under the Apache License, Version 2.0 (see LICENSE). You may use,
+change and sell it. If you redistribute Pulp or a work based on it, you must keep this
+NOTICE file (section 4(d) of the license), say that you changed it, and credit both
+Pulp and flim, for example:
+
+    Based on Pulp by thatrandomalt (https://github.com/thatrandomalt/Pulp),
+    which is based on flim by fckwader (https://github.com/fckwader/flim).
+
 flim was published without a license. The parts of Pulp that come from flim remain
 the work of their author, fckwader; the Apache License above covers what was added
 and changed in Pulp, not flim's original code.
+
+The orange logo (art/Orange.ai, art/Orange.svg and the icon and splash made from them)
+is by Kanomoly.
 
 client/common/flim_notes_crdt.h (note merging) is by cashflowbeatz
 (https://github.com/cashflowbeatz), from flim pull request #1, used unchanged, and
