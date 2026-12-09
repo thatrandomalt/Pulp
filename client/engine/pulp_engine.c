@@ -12475,7 +12475,9 @@ static void net_disconnect(void) {
 // FL draws its startup fruit from <FL>\Artwork\Skins\Default\Title.png (read with CreateFileW
 // right after TApplication is created). In this process only, that open is redirected to the
 // orange (IDR_SPLASH, written to %TEMP%\Pulp\<pid>\splash.png). The file on disk is untouched,
-// so FL started without Pulp keeps its own fruit. kernel32!CreateFileW is a "jmp [rip+x]" stub
+// so FL started without Pulp keeps its own fruit. FL sizes the image by its PNG DPI tag (FL's own is
+// 192 DPI; untagged it drew ours 2x on a 150% screen, blurry), so splash.png is 804 px at 192 DPI
+// (client/gen_icon.py). kernel32!CreateFileW is a "jmp [rip+x]" stub
 // into kernelbase: we swap the stub's pointer slot (data, not code). It must be in place
 // before FL's main thread runs, so it is installed from DllMain (the launcher resumes FL only
 // once LoadLibrary has returned).

@@ -1,6 +1,10 @@
 """Build pulp.exe's icon (launcher/pulp.ico, several sizes) and FL's startup splash (engine/splash.png) from the
-orange artwork. Usage: python gen_icon.py [source.png]   (default: <repo>/art/pulp.png, 1024 px, transparent;
-rendered from Orange.svg with the hairline seams between its traced triangles filled)"""
+orange artwork. Usage: python gen_icon.py [source.png]   (default: <repo>/art/pulp.png, 2048 px, transparent;
+Orange.svg rendered at 4x, the hairline seams between its traced triangles filled)
+
+FL sizes its splash by the PNG's DPI tag: untagged (read as 96) it drew a 402 px image 2x on a 150% screen,
+blurry; tagged 192 DPI like FL's own Title.png it draws it 1:1 there. So the splash is 804 px at 192 DPI: the
+size it always had, from twice the pixels."""
 from PIL import Image
 import os, sys
 
@@ -17,8 +21,8 @@ ico = os.path.join(here, "launcher", "pulp.ico")
 sq.save(ico, format="ICO", sizes=[(s, s) for s in sizes])
 print("wrote", ico, "sizes", sizes)
 
-art = img.crop(img.getchannel("A").point(lambda v: 255 if v > 8 else 0).getbbox())   # the orange alone, 402 px wide
-splash = art.resize((402, round(art.height * 402 / art.width)), Image.LANCZOS)
+art = img.crop(img.getchannel("A").point(lambda v: 255 if v > 8 else 0).getbbox())   # the orange alone, 804 px wide
+splash = art.resize((804, round(art.height * 804 / art.width)), Image.LANCZOS)
 out = os.path.join(here, "engine", "splash.png")
-splash.save(out, optimize=True)
+splash.save(out, dpi=(192, 192), optimize=True)
 print("wrote", out, splash.size)
