@@ -14,6 +14,7 @@
 #include "../common/pulp_version.h"
 #include "../common/pulp_zip.h"
 #include "host.h"
+#include "update.h"
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "dbghelp.lib")
 #include <dbghelp.h>
@@ -293,6 +294,7 @@ static HANDLE attach_engine(DWORD pid, HWND gui) {
 #define WM_UPNP_DONE (WM_APP + 0x50)     // wParam: 1 = port opened; lParam: malloc'd public address (or NULL)
 #define WM_FL_EXITED (WM_APP + 0x51)     // wParam: the process handle that ended
 #define WM_ALERT     (WM_APP + 0x52)     // lParam: malloc'd text for a popup (receiver frees)
+#define WM_UPDATE    (WM_APP + 0x53)     // lParam: malloc'd UpdRelease, a newer Pulp (update.h; receiver frees)
 static HINSTANCE g_inst;
 static int g_hostPort, g_upnpOn;
 static wchar_t g_lan[64];
@@ -1571,6 +1573,13 @@ static void scroll_init(HWND dlg) {
     scroll_fit(dlg);
 }
 
+static DWORD WINAPI update_thread(LPVOID dlg) {           // a newer Pulp? -> WM_UPDATE
+    UpdRelease *r = (UpdRelease *)calloc(1, sizeof(UpdRelease));
+    if (r && upd_check(r) && PostMessageW((HWND)dlg, WM_UPDATE, 0, (LPARAM)r)) return 0;
+    free(r);
+    return 0;
+}
+
 static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_DRAWITEM:
@@ -1667,6 +1676,37 @@ static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
         }
         session_buttons(dlg);
         scroll_init(dlg);
+        if (pulpcfg_auto_update()) { HANDLE th = CreateThread(NULL, 0, update_thread, dlg, 0, NULL); if (th) CloseHandle(th); }
+        return TRUE;
+    }
+    case WM_UPDATE: {                    // a newer Pulp on GitHub (update.h)
+        UpdRelease *r = (UpdRelease *)lp;
+        wchar_t msg[700], err[600], exe[MAX_PATH];
+        if (fl_running() || host_running() || FindWindowExW(HWND_MESSAGE, NULL, L"PulpTasks", NULL)) {
+            swprintf_s(msg, 700, L"Pulp %hs is out (this is v.%s). To update, close FL Studio, stop hosting and start Pulp again.", r->tag, PULP_VERSION_W);
+            main_log(dlg, msg);
+        } else {
+            swprintf_s(msg, 700, L"Pulp %hs is out (this is v.%s).\n\nUpdate now? Pulp downloads it from GitHub, checks each file against "
+                       L"the SHA-256 GitHub has for it, and starts again.\n\n(Everyone in a session needs the same Pulp.)", r->tag, PULP_VERSION_W);
+            if (MessageBoxW(dlg, msg, L"Pulp update", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                STARTUPINFOW si = { sizeof(si) };
+                PROCESS_INFORMATION pi;
+                HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+                // ponytail: downloads on the window's thread (two small files, 30 s timeouts); a progress bar if that hurts
+                if (upd_install(r, err, 600)) {
+                    GetModuleFileNameW(NULL, exe, MAX_PATH);         // (the new one now)
+                    if (CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+                    else fail_box(dlg, L"Pulp updated to %hs. Start it again.", r->tag);
+                    free(r);
+                    EndDialog(dlg, 0);
+                    return TRUE;
+                }
+                SetCursor(c);
+                fail_box(dlg, L"Pulp couldn't update: %s\n\nThis Pulp (v.%s) is unchanged. The new one is on "
+                         L"https://github.com/%hs/releases/latest", err, PULP_VERSION_W, PULP_UPDATE_REPO);
+            }
+        }
+        free(r);
         return TRUE;
     }
     case WM_COPYDATA: {                  // from our FL's engine: its status or a log line
@@ -1875,6 +1915,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 
     SetProcessDPIAware();
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    upd_cleanup();                                        // the files an update replaced
     if (setup || !config_ok()) {
         if (DialogBoxParamW(inst, MAKEINTRESOURCEW(IDD_SETUP), NULL, setup_proc, 0) != IDOK) return 1;
     }

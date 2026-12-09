@@ -10,6 +10,7 @@
 //   song_name      name for an untitled project the session leader starts with (optional)
 //   log_detailed   1: the detailed log (every op, a structure digest; Pulp's window shows nearly every line)
 //   host_leaderctl 1: hosting without joining, the session leader may use the people controls too  - launcher
+//   auto_update    0: pulp.exe doesn't look for a newer Pulp on GitHub when it starts (launcher/update.h)
 // The file is created as UTF-16 so the profile API keeps non-ASCII paths and names.
 #pragma once
 #include <windows.h>
@@ -112,6 +113,12 @@ static int pulpcfg_log_detailed(void) {
 static int pulpcfg_auto_attach(void) {
     wchar_t v[8];
     pulpcfg_get(L"auto_attach", v, 8);
+    return !v[0] || _wtoi(v) != 0;
+}
+// pulp.exe looks for a newer Pulp at start unless turned off ("auto_update=0")
+static int pulpcfg_auto_update(void) {
+    wchar_t v[8];
+    pulpcfg_get(L"auto_update", v, 8);
     return !v[0] || _wtoi(v) != 0;
 }
 // the others' mouse arrows over the piano roll / playlist: on unless turned off ("show_cursors=0")

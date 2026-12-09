@@ -15,6 +15,7 @@ If the Build Tools are installed somewhere else, change `VCVARS` at the top of `
 | File | What |
 |---|---|
 | `launcher/pulp.c`, `pulp.rc`, `pulp.ico` | the launcher: first-run setup window (FL folder + name, validated), main window (join a session / host one; stays open with FL's status and log, Connect / Disconnect, popups for the engine's alerts, song name, plugin lock time, backups, projects folder), crash and hang reports for its FL, starts FL suspended, loads the engine, resumes. `PULP_AUTOCONNECT` in its environment skips the window (dev loop) |
+| `launcher/update.h` | the updater: asks GitHub for the latest release at start, offers a newer one, downloads `pulp.exe` and `pulp_engine.dll` over HTTPS, checks each against GitHub's SHA-256 digest, swaps them in (old ones back on any failure) and restarts |
 | `launcher/host.c`, `host.h` | the built-in server behind "Host a session": the same protocol as `server/` (WebSocket relay, locks, sample store over HTTP) in C, dual-stack IPv6/IPv4, UPnP port mapping (NATUPnP COM) |
 | `engine/pulp_engine.c`, `pulp_engine.rc` | the engine: polls FL's state, sends and applies edits on FL's main thread, locks, sample transfer (WinHTTP, SHA-256 via BCrypt), WinHTTP WebSocket client, status / log / Connect for pulp.exe's window (WM_COPYDATA, "Pulp window link"); draws nothing into FL but other people's mouse arrows |
 | `common/pulp_config.h` | `%APPDATA%\Pulp\pulp.ini` read/write (settings listed at its top), name sanitizing, DPAPI-encrypted password, the Pulp window link's message kinds |

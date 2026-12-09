@@ -374,6 +374,15 @@ Change your name in Pulp's window (it's used from the next connect), and your FL
 **FL folder...** there (or run `pulp.exe --setup`). The song name, plugin lock time, backups and the
 projects folder are set there too and apply right away.
 
+### Updates
+When Pulp's window opens, Pulp asks GitHub whether a newer release is out. If one is, it asks whether to
+update. **Yes** downloads the new `pulp.exe` and `pulp_engine.dll` over HTTPS and checks each one against
+the SHA-256 that GitHub computed when the file was uploaded. Only if both match does Pulp put them in place
+of the old ones and start again. If anything fails, the old files stay. While FL Studio (with Pulp in it)
+is open or you're hosting, Pulp only notes the new version in its log: close FL, stop hosting and start
+Pulp again to update. Everyone in a session needs the same Pulp, so update before joining. To turn the
+check off, put `auto_update=0` under `[Pulp]` in `%APPDATA%\Pulp\pulp.ini`.
+
 ### Where Pulp keeps things
 | What | Where |
 |---|---|
@@ -455,6 +464,11 @@ build.bat
 default location, change `VCVARS` at the top of `build.bat`. Both files are plain C, linked statically,
 and use only DLLs that ship with Windows.
 
+**Releases** (for the updater, `client/launcher/update.h`): the tag is `v` + the version in
+`client/common/pulp_version.h` (`v26.12.10`, `v26.12.10.2`), and besides `pulp-client-win64.zip` the release
+has `pulp.exe` and `pulp_engine.dll` attached as files of their own. The updater installs only those two,
+and only with the SHA-256 digest GitHub shows for each.
+
 ### Developer shortcuts
 These environment variables are read by the engine (for tests and two FLs on one PC):
 
@@ -479,6 +493,7 @@ client/                 the FL side (C, Win32)
   launcher/pulp.c       pulp.exe: setup, join/host and room browser windows, starts FL, loads the engine into
                         it, shows FL's status and log
   launcher/host.c       the built-in server behind "Host a session" (relay, locks, sample store, UPnP)
+  launcher/update.h     the updater: GitHub's latest release, SHA-256 checked against GitHub's digest, file swap
   engine/pulp_engine.c  the engine: edit detection, applying edits, locks, pattern ops, sample transfer,
                         networking, status / log / Connect for pulp.exe's window
   common/               settings (pulp.ini) and resource IDs shared by both
