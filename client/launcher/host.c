@@ -1,4 +1,4 @@
-// flim's built-in server (see host.h): a C port of server/src (server.ts, session.ts, blobs.ts) with
+// Pulp's built-in server (see host.h): a C port of server/src (server.ts, session.ts, blobs.ts) with
 // what the engine uses: join_room, op, lock_acquire / lock_release, admin (host controls), bye, the ping
 // liveness check and the sample store (POST /blobs/missing, HEAD / GET / PUT /blob/<sha256>), plus GET /health.
 // One thread reads each connection; WebSocket clients also get a writer thread draining their send
@@ -66,7 +66,7 @@ static Client *g_clients;
 static Session *g_sessions;
 static unsigned char g_pwHash[32];
 static int     g_hasPw;
-static char    g_keyHex[65];                       // sha256 hex of the password: the x-flim-key header
+static char    g_keyHex[65];                       // sha256 hex of the password: the x-pulp-key header
 static wchar_t g_blobDir[MAX_PATH];
 static HWND    g_notify;
 static Ban    *g_ipBans;                            // IP bans: every session on this server (admin_do)
@@ -143,7 +143,7 @@ static void hlog(const char *fmt, ...) {
     va_start(ap, fmt); vsprintf_s(a, sizeof(a), fmt, ap); va_end(ap);
     GetLocalTime(&t);
     GetTempPathA(MAX_PATH, path);
-    strcat_s(path, MAX_PATH, "flim_host.log");
+    strcat_s(path, MAX_PATH, "pulp_host.log");
     if (fopen_s(&f, path, "a") == 0 && f) { fprintf(f, "%02d:%02d:%02d %s\n", t.wHour, t.wMinute, t.wSecond, a); fclose(f); }
     if (!g_notify) return;
     w = (wchar_t *)malloc(700 * sizeof(wchar_t));
@@ -640,7 +640,7 @@ static void on_message(Client *c, char *msg, size_t n) {
         js_str(js_get(msg, "room"), room, sizeof(room));
         {
             int i;
-            if (!room[0]) strcpy_s(room, sizeof(room), "FLIM");
+            if (!room[0]) strcpy_s(room, sizeof(room), "PULP");
             room[32] = 0;
             for (i = 0; room[i]; i++) room[i] = (char)toupper((unsigned char)room[i]);
         }
@@ -654,8 +654,8 @@ static void on_message(Client *c, char *msg, size_t n) {
             return;
         }
         if (!strstr(msg, "\"notes.merge\"") && (s ? s->merge : g_hostMerge)) {   // (its edits would never reach the others)
-            hlog("%s: this session merges notes, which their flim can't do: not let in", c->name);
-            send_error(c, "notes_merge", "This session merges notes, which your flim can't do yet. Update flim to join.");
+            hlog("%s: this session merges notes, which their Pulp can't do: not let in", c->name);
+            send_error(c, "notes_merge", "This session merges notes, which your Pulp can't do yet. Update Pulp to join.");
             c->id[0] = 0;
             InterlockedExchange(&c->closed, 1); SetEvent(c->qev);
             LeaveCriticalSection(&g_lk);
@@ -932,12 +932,12 @@ static void http_request(SOCKET s, const char *method, const char *path, uint64_
                          const char *key, const char *pre, size_t pren, const char *ip) {
     unsigned char kh[32], wh[32];
     char hex[65];
-    if (strcmp(path, "/health") == 0 || strcmp(path, "/") == 0) { http_resp(s, 200, "text/plain", "flim-server ok\n", 15); return; }
+    if (strcmp(path, "/health") == 0 || strcmp(path, "/") == 0) { http_resp(s, 200, "text/plain", "pulp-server ok\n", 15); return; }
     if (strcmp(path, "/blobs/missing") != 0 && !(strncmp(path, "/blob/", 6) == 0 && strlen(path) == 70 && is_hex64(path + 6))) {
         http_resp(s, 404, "text/plain", "", 0);
         return;
     }
-    if (g_hasPw) {                                        // x-flim-key = sha256 hex of the password
+    if (g_hasPw) {                                        // x-pulp-key = sha256 hex of the password
         if (ip_locked(ip)) { http_resp(s, 429, "text/plain", "", 0); return; }   // (wrong passwords: refused a while)
         sha256(key, strlen(key), kh);
         sha256(g_keyHex, 64, wh);
@@ -1071,7 +1071,7 @@ static DWORD WINAPI conn_thread(LPVOID p) {
         else {
             char key[200] = "", cl[40] = "";
             int hasLen = hdr_get(buf, "Content-Length", cl, sizeof(cl));
-            hdr_get(buf, "x-flim-key", key, sizeof(key));
+            hdr_get(buf, "x-pulp-key", key, sizeof(key));
             to = 120000;                                  // big uploads: generous per-read timeout
             setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&to, sizeof(to));
             http_request(s, method, path, hasLen ? _strtoui64(cl, NULL, 10) : 0, hasLen, key, pre, pren, ip);
@@ -1172,7 +1172,7 @@ int host_start(int port, const char *password, HWND notify, char *err, int errca
     {
         wchar_t base[MAX_PATH];
         if (FAILED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, base))) GetTempPathW(MAX_PATH, base);
-        swprintf_s(g_blobDir, MAX_PATH, L"%s\\flim\\host-samples", base);
+        swprintf_s(g_blobDir, MAX_PATH, L"%s\\Pulp\\host-samples", base);
         SHCreateDirectoryExW(NULL, g_blobDir, NULL);
     }
     // one dual-stack socket (IPv6 + IPv4); plain IPv4 if IPv6 is off
@@ -1244,8 +1244,8 @@ int host_lan_ip(wchar_t *out, int cap) {
 }
 
 // UPnP through Windows' NATUPnP COM objects (natupnp.h), GUIDs spelled out here.
-static const GUID CLSID_FlimUPnPNAT = { 0xAE1E00AA, 0x3FD5, 0x403C, { 0x8A, 0x27, 0x2B, 0xBD, 0xC3, 0x0C, 0xD0, 0xE1 } };
-static const GUID IID_FlimIUPnPNAT  = { 0xB171C812, 0xCC76, 0x485A, { 0x94, 0xD8, 0xB6, 0xB3, 0xA2, 0x79, 0x4E, 0x99 } };
+static const GUID CLSID_PulpUPnPNAT = { 0xAE1E00AA, 0x3FD5, 0x403C, { 0x8A, 0x27, 0x2B, 0xBD, 0xC3, 0x0C, 0xD0, 0xE1 } };
+static const GUID IID_PulpIUPnPNAT  = { 0xB171C812, 0xCC76, 0x485A, { 0x94, 0xD8, 0xB6, 0xB3, 0xA2, 0x79, 0x4E, 0x99 } };
 int host_upnp(int port, int add, wchar_t *ext, int extcap) {
     IUPnPNAT *nat = NULL;
     IStaticPortMappingCollection *col = NULL;
@@ -1257,8 +1257,8 @@ int host_upnp(int port, int add, wchar_t *ext, int extcap) {
     if (ext && extcap) ext[0] = 0;
     if (add && !host_lan_ip(lan, 64)) return 0;
     co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    proto = SysAllocString(L"TCP"); client = SysAllocString(add ? lan : L""); desc = SysAllocString(L"flim");
-    if (SUCCEEDED(CoCreateInstance(&CLSID_FlimUPnPNAT, NULL, CLSCTX_INPROC_SERVER, &IID_FlimIUPnPNAT, (void **)&nat)) && nat) {
+    proto = SysAllocString(L"TCP"); client = SysAllocString(add ? lan : L""); desc = SysAllocString(L"Pulp");
+    if (SUCCEEDED(CoCreateInstance(&CLSID_PulpUPnPNAT, NULL, CLSCTX_INPROC_SERVER, &IID_PulpIUPnPNAT, (void **)&nat)) && nat) {
         for (i = 0; i < 4 && !col; i++) {                 // empty until the router has been discovered
             nat->lpVtbl->get_StaticPortMappingCollection(nat, &col);
             if (!col) Sleep(1500);

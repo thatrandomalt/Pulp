@@ -1,4 +1,4 @@
-# A slow internet connection between flim and its server, for tests on one PC: a TCP relay that
+# A slow internet connection between Pulp and its server, for tests on one PC: a TCP relay that
 # limits each connection's bandwidth (each direction) and adds latency. WebSocket and blob store
 # (same port) both go through it.
 #   python slowlink.py [--listen 8081] [--to 8080] [--kbit 1000] [--ms 60]

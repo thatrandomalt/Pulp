@@ -5,19 +5,19 @@
 //   HEAD /blob/<sha256>   200 + content-length | 404
 //   GET  /blob/<sha256>   the file
 //   PUT  /blob/<sha256>   store (streamed to disk; rejected if the content doesn't hash to <sha256>)
-// Auth: header x-flim-key = sha256 hex of the server password (any value if no password is set).
-// Files live in FLIM_BLOB_DIR (default: <tmp>/flim-blobs). On Fly that disk resets when the
+// Auth: header x-pulp-key = sha256 hex of the server password (any value if no password is set).
+// Files live in PULP_BLOB_DIR (default: <tmp>/pulp-blobs). On Fly that disk resets when the
 // machine stops: fine, clients re-upload what is missing. Oldest files are evicted above
-// FLIM_BLOB_STORE_MAX bytes.
+// PULP_BLOB_STORE_MAX bytes.
 import crypto from "crypto";
 import fs from "fs";
 import http from "http";
 import os from "os";
 import path from "path";
 
-const DIR = process.env.FLIM_BLOB_DIR ?? path.join(os.tmpdir(), "flim-blobs");
-const FILE_MAX = Number(process.env.FLIM_BLOB_FILE_MAX ?? 2000 * 1024 * 1024);
-const STORE_MAX = Number(process.env.FLIM_BLOB_STORE_MAX ?? 4 * 1024 * 1024 * 1024);
+const DIR = process.env.PULP_BLOB_DIR ?? process.env.FLIM_BLOB_DIR ?? path.join(os.tmpdir(), "pulp-blobs");
+const FILE_MAX = Number(process.env.PULP_BLOB_FILE_MAX ?? process.env.FLIM_BLOB_FILE_MAX ?? 2000 * 1024 * 1024);
+const STORE_MAX = Number(process.env.PULP_BLOB_STORE_MAX ?? process.env.FLIM_BLOB_STORE_MAX ?? 4 * 1024 * 1024 * 1024);
 const HEX = /^[0-9a-f]{64}$/;
 
 fs.mkdirSync(DIR, { recursive: true });
@@ -25,7 +25,7 @@ fs.mkdirSync(DIR, { recursive: true });
 function keyOk(req: http.IncomingMessage, password: string): boolean {
   if (!password) return true;
   const want = crypto.createHash("sha256").update(password, "utf8").digest("hex");
-  const got = String(req.headers["x-flim-key"] ?? "");
+  const got = String(req.headers["x-pulp-key"] ?? "");
   const h = (v: string) => crypto.createHash("sha256").update(v).digest();
   return crypto.timingSafeEqual(h(got), h(want));
 }

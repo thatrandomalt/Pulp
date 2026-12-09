@@ -26,7 +26,7 @@ class Ws:
         h = bytes([0x81, 0x80 | len(d)]) if len(d) < 126 else bytes([0x81, 0xfe]) + struct.pack('>H', len(d))
         try: self.s.sendall(h + m + bytes(c ^ m[i & 3] for i, c in enumerate(d)))
         except OSError: self.closed = True
-    def join(self, uid, pw=PW, room='FLIM'): self.send({'t': 'join_room', 'room': room, 'password': pw, 'user': {'id': uid, 'name': uid}})
+    def join(self, uid, pw=PW, room='PULP'): self.send({'t': 'join_room', 'room': room, 'password': pw, 'user': {'id': uid, 'name': uid}})
     def pump(self, secs=1.0):
         self.s.settimeout(0.2); t0 = time.time()
         while time.time() - t0 < secs and not self.closed:
@@ -64,7 +64,7 @@ check('someone inside reconnecting still gets in', 'full' not in r.codes() and n
 for w in people: w.close()
 time.sleep(1)
 
-# the message rate: far more than flim sends, at once
+# the message rate: far more than Pulp sends, at once
 w = Ws(); w.join('fast'); w.pump(0.8)
 for i in range(6000):
     w.send({'t': 'op', 'op': {'kind': 'cur', 'x': i}})

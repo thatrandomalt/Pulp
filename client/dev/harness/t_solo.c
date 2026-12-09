@@ -1,6 +1,6 @@
 // Offline test of local solo against a fake mixer in place of FL's (its MIXARR / MIXCNT globals).
 // build.bat, then t_solo.exe: prints OK.
-#include "../../engine/flim_engine.c"
+#include "../../engine/pulp_engine.c"
 
 static char *g_tracks;
 static int g_enabledCalls;

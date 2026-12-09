@@ -1,4 +1,4 @@
-// A plain .zip writer shared by the engine (song zips, project backups) and flim.exe (crash
+// A plain .zip writer shared by the engine (song zips, project backups) and pulp.exe (crash
 // reports): files stored uncompressed (audio barely compresses), UTF-8 names, no ZIP64.
 #pragma once
 #include <windows.h>
@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint32_t flimzip_crc(uint32_t c, const unsigned char *p, size_t n) {
+static uint32_t pulpzip_crc(uint32_t c, const unsigned char *p, size_t n) {
     static uint32_t T[256];
     uint32_t k, j, v;
     size_t i;
@@ -16,11 +16,11 @@ static uint32_t flimzip_crc(uint32_t c, const unsigned char *p, size_t n) {
     for (i = 0; i < n; i++) c = T[(c ^ p[i]) & 0xff] ^ (c >> 8);
     return ~c;
 }
-static int flimzip_put(HANDLE f, const void *p, DWORD n) { DWORD w; return WriteFile(f, p, n, &w, NULL) && w == n; }
+static int pulpzip_put(HANDLE f, const void *p, DWORD n) { DWORD w; return WriteFile(f, p, n, &w, NULL) && w == n; }
 
 // src[i] goes into zip as names[i] (NULL: src's file name). Written to <zip>.part, then renamed.
 // Returns the number of files written, or -1 (a file could not be read, or over 4 GB in all).
-static int flim_zip(const wchar_t *zip, int n, const wchar_t *const *src, const wchar_t *const *names) {
+static int pulp_zip(const wchar_t *zip, int n, const wchar_t *const *src, const wchar_t *const *names) {
     wchar_t part[MAX_PATH * 2];
     HANDLE out;
     unsigned char *cd = NULL, *buf, e[22];
@@ -53,17 +53,17 @@ static int flim_zip(const wchar_t *zip, int n, const wchar_t *const *src, const 
         memset(lh, 0, sizeof(lh));
         *(uint32_t *)lh = 0x04034b50; *(uint16_t *)(lh + 4) = 20; *(uint16_t *)(lh + 6) = 0x0800;   // UTF-8 name, stored
         *(uint16_t *)(lh + 10) = dt; *(uint16_t *)(lh + 12) = dd; *(uint16_t *)(lh + 26) = (uint16_t)nl;
-        ok = flimzip_put(out, lh, 30) && flimzip_put(out, name, nl);
+        ok = pulpzip_put(out, lh, 30) && pulpzip_put(out, name, nl);
         while (ok && (ok = ReadFile(in, buf, 256 * 1024, &k, NULL)) != 0 && k) {
-            crc = flimzip_crc(crc, buf, k);
+            crc = pulpzip_crc(crc, buf, k);
             got += k;
-            ok = at + 30 + nl + got < 0xFFFF0000ull && flimzip_put(out, buf, k);   // ponytail: no ZIP64
+            ok = at + 30 + nl + got < 0xFFFF0000ull && pulpzip_put(out, buf, k);   // ponytail: no ZIP64
         }
         CloseHandle(in);
         if (!ok) break;
         *(uint32_t *)fix = crc; *(uint32_t *)(fix + 4) = (uint32_t)got; *(uint32_t *)(fix + 8) = (uint32_t)got;
         li.QuadPart = (LONGLONG)at + 14;                             // crc and sizes, now that they're known
-        ok = SetFilePointerEx(out, li, NULL, FILE_BEGIN) && flimzip_put(out, fix, 12);
+        ok = SetFilePointerEx(out, li, NULL, FILE_BEGIN) && pulpzip_put(out, fix, 12);
         li.QuadPart = 0;
         if (!ok || !SetFilePointerEx(out, li, NULL, FILE_END)) { ok = 0; break; }
         off = at + 30 + nl + got;
@@ -81,7 +81,7 @@ static int flim_zip(const wchar_t *zip, int n, const wchar_t *const *src, const 
         memset(e, 0, sizeof(e));
         *(uint32_t *)e = 0x06054b50; *(uint16_t *)(e + 8) = (uint16_t)n; *(uint16_t *)(e + 10) = (uint16_t)n;
         *(uint32_t *)(e + 12) = (uint32_t)cdn; *(uint32_t *)(e + 16) = (uint32_t)off;
-        ok = (!cdn || flimzip_put(out, cd, (DWORD)cdn)) && flimzip_put(out, e, 22);
+        ok = (!cdn || pulpzip_put(out, cd, (DWORD)cdn)) && pulpzip_put(out, e, 22);
     }
     free(cd);
     CloseHandle(out);

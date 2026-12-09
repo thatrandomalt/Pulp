@@ -1,4 +1,4 @@
-// Dev probe: injected into FL, answers line commands on \\.\pipe\flimprobe_<pid>.
+// Dev probe: injected into FL, answers line commands on \\.\pipe\pulpprobe_<pid>.
 //   base | r ADDR N | w ADDR HEX | ustr ADDR | mkstr TEXT | alloc N | call ADDR a1..a8 | callm (main thread)
 // ADDR: hex absolute, or v<hex> = Ghidra VA (image base 0x400000) inside FLEngine_x64.dll.
 #include <windows.h>
@@ -41,9 +41,9 @@ static LRESULT CALLBACK hook(int code, WPARAM wp, LPARAM lp) {
     if (code >= 0 && !g_callWnd) {
         WNDCLASSW wc;
         memset(&wc, 0, sizeof(wc));
-        wc.lpfnWndProc = call_proc; wc.hInstance = g_inst; wc.lpszClassName = L"FlimProbeCalls";
+        wc.lpfnWndProc = call_proc; wc.hInstance = g_inst; wc.lpszClassName = L"PulpProbeCalls";
         RegisterClassW(&wc);
-        g_callWnd = CreateWindowExW(0, L"FlimProbeCalls", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, g_inst, NULL);
+        g_callWnd = CreateWindowExW(0, L"PulpProbeCalls", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, g_inst, NULL);
     }
     return CallNextHookEx(g_hook, code, wp, lp);
 }
@@ -126,7 +126,7 @@ static DWORD WINAPI server(LPVOID x) {
     for (tries = 0; tries < 600 && !g_wnd; tries++) { EnumWindows(findw, (LPARAM)&g_wnd); if (!g_wnd) Sleep(100); }
     g_base = (char *)GetModuleHandleW(L"FLEngine_x64.dll");
     if (g_wnd) g_hook = SetWindowsHookExW(WH_GETMESSAGE, hook, g_inst, GetWindowThreadProcessId(g_wnd, NULL));
-    sprintf_s(name, sizeof(name), "\\\\.\\pipe\\flimprobe_%lu", GetCurrentProcessId());
+    sprintf_s(name, sizeof(name), "\\\\.\\pipe\\pulpprobe_%lu", GetCurrentProcessId());
     for (;;) {
         HANDLE p = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 1 << 21, 1 << 16, 0, NULL);
         if (p == INVALID_HANDLE_VALUE) return 1;

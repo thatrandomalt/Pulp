@@ -1,4 +1,4 @@
-// flim wire protocol. JSON messages over WebSocket; the `.flp` snapshot is
+// Pulp wire protocol. JSON messages over WebSocket; the `.flp` snapshot is
 // carried as base64 in `flp`. Keep this file in sync with the FL client.
 
 export type Role = "leader" | "member";
@@ -42,7 +42,7 @@ export interface Op {
 
 // ---- client -> server ----
 export type ClientMsg =
-  // `password`: the server's FLIM_PASSWORD (ignored when the server has none)
+  // `password`: the server's PULP_PASSWORD (ignored when the server has none)
   // `room_password`: the room's own (optional); whoever creates a room sets it
   | { t: "host"; user: UserInfo; password?: string }
   | { t: "join"; user: UserInfo; session: string; password?: string; room_password?: string; caps?: string[] }

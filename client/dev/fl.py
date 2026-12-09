@@ -31,7 +31,7 @@ def inject(pid, dll=PROBE):
 class Probe:
     def __init__(self, pid=None):
         self.pid = pid or pids()[0]
-        name = r'\\.\pipe\flimprobe_%d' % self.pid
+        name = r'\\.\pipe\pulpprobe_%d' % self.pid
         for _ in range(100):
             try: self.f = open(name, 'r+b', buffering=0); break
             except OSError: time.sleep(0.1)

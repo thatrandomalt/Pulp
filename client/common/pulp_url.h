@@ -1,4 +1,4 @@
-// A server address as people type it, shared by the engine (WebSocket, sample store) and flim.exe (room list).
+// A server address as people type it, shared by the engine (WebSocket, sample store) and pulp.exe (room list).
 #pragma once
 #include <windows.h>
 #include <winhttp.h>

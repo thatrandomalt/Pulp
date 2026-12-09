@@ -1,7 +1,7 @@
 // Offline test of per-channel / per-track sync (group diff + merge), sample placeholders and the
 // joined project's song folder + zip.
 // build.bat builds it next to t_samples; t_groups.exe prints OK.
-#include "../../engine/flim_engine.c"
+#include "../../engine/pulp_engine.c"
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -108,8 +108,8 @@ int main(void) {
         unsigned char *f;
         GetTempPathW(MAX_PATH, p);
         wcscpy_s(q, MAX_PATH, p);
-        wcscat_s(p, MAX_PATH, L"flim_t_placeholder.wav");
-        wcscat_s(q, MAX_PATH, L"flim_t_placeholder.aiff");
+        wcscat_s(p, MAX_PATH, L"pulp_t_placeholder.wav");
+        wcscat_s(q, MAX_PATH, L"pulp_t_placeholder.aiff");
         CHECK(placeholder_write(p, 2500));
         ms = wav_ms(p);
         CHECK(ms >= 2490 && ms <= 2500);                            // a real WAV of the right length
@@ -129,7 +129,7 @@ int main(void) {
         {   // the download fills the placeholder in place
             wchar_t src[MAX_PATH];
             GetTempPathW(MAX_PATH, src);
-            wcscat_s(src, MAX_PATH, L"flim_t_real.bin");
+            wcscat_s(src, MAX_PATH, L"pulp_t_real.bin");
             write_file_w(src, (const unsigned char *)"real sample data", 16);
             CHECK(overwrite_in_place(src, p));
             f = read_file_w(p, &fn);
@@ -342,9 +342,9 @@ int main(void) {
         CHECK(flp_walk(img, sizeof(img), collect_cb, &L) && L.n == 1 && L.n && wcscmp(L.paths[0], L"C:\\x.wav") == 0);
         pathlist_free(&L);
     }
-    {   // song folders: one per song, named without ".flp" / "_flim_MMDD_hhmm"
+    {   // song folders: one per song, named without ".flp" / "_pulp_MMDD_hhmm"
         wchar_t s[MAX_PATH];
-        song_of(L"C:\\x\\My Song_flim_1021_2150.flp", s, MAX_PATH); CHECK(wcscmp(s, L"My Song") == 0);
+        song_of(L"C:\\x\\My Song_pulp_1021_2150.flp", s, MAX_PATH); CHECK(wcscmp(s, L"My Song") == 0);
         song_of(L"beat.flp", s, MAX_PATH);                          CHECK(wcscmp(s, L"beat") == 0);
         song_of(NULL, s, MAX_PATH);                                 CHECK(wcscmp(s, L"untitled") == 0);
         song_of(L"a:b.flp", s, MAX_PATH);                           CHECK(wcscmp(s, L"a_b") == 0);
@@ -357,9 +357,9 @@ int main(void) {
         unsigned char *z, fd[1024];
         size_t zn, fk;
         int left = -1, i;
-        CHECK(flimzip_crc(0, (const unsigned char *)"123456789", 9) == 0xCBF43926u);   // the CRC-32 check value
+        CHECK(pulpzip_crc(0, (const unsigned char *)"123456789", 9) == 0xCBF43926u);   // the CRC-32 check value
         GetTempPathW(MAX_PATH, dir);
-        wcscat_s(dir, MAX_PATH, L"flim_t_song");
+        wcscat_s(dir, MAX_PATH, L"pulp_t_song");
         SHCreateDirectoryExW(NULL, dir, NULL);
         swprintf_s(a, MAX_PATH, L"%s\\kick.wav", dir);
         swprintf_s(ph, MAX_PATH, L"%s\\snare.wav", dir);
@@ -384,7 +384,7 @@ int main(void) {
                 memcpy(fd + fk, use[i], L); fk += L;
             }
             *(uint32_t *)(fd + 18) = (uint32_t)(fk - 22);
-            swprintf_s(flp, MAX_PATH, L"%s\\song_flim_1021_2150.flp", dir);
+            swprintf_s(flp, MAX_PATH, L"%s\\song_pulp_1021_2150.flp", dir);
             write_file_w(flp, fd, fk);
         }
         CHECK(zip_project(flp, fd, fk, L"song.flp", zp, &left) == 2 && left == 1);   // the .flp and kick.wav
@@ -395,7 +395,7 @@ int main(void) {
             CHECK(*(uint32_t *)e == 0x06054b50 && *(uint16_t *)(e + 10) == 2);
             CHECK(*(uint32_t *)z == 0x04034b50 && memcmp(z + 30, "song.flp", 8) == 0);
             CHECK(*(uint32_t *)k2 == 0x04034b50 && memcmp(k2 + 30, "kick.wav", 8) == 0 && memcmp(k2 + 38, "kick one", 8) == 0);
-            CHECK(*(uint32_t *)(k2 + 14) == flimzip_crc(0, (const unsigned char *)"kick one", 8) && *(uint32_t *)(k2 + 18) == 8);
+            CHECK(*(uint32_t *)(k2 + 14) == pulpzip_crc(0, (const unsigned char *)"kick one", 8) && *(uint32_t *)(k2 + 18) == 8);
         }
         free(z);
         placeholder_done("cd");
@@ -403,7 +403,7 @@ int main(void) {
     }
     {   // a sample whose path is gone is found where FL finds it: same name, in the project's folder
         wchar_t d[MAX_PATH], prj[MAX_PATH], kick[MAX_PATH], got[MAX_PATH];
-        GetTempPathW(MAX_PATH, d); wcscat_s(d, MAX_PATH, L"flim_locate");
+        GetTempPathW(MAX_PATH, d); wcscat_s(d, MAX_PATH, L"pulp_locate");
         CreateDirectoryW(d, NULL);
         swprintf_s(prj, MAX_PATH, L"%s\\song.flp", d);
         swprintf_s(kick, MAX_PATH, L"%s\\kick 1.wav", d);

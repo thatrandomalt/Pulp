@@ -6,13 +6,13 @@ const WebSocket = require("ws");
 
 const PORT = 18477;
 const srv = spawn(process.execPath, [path.join(__dirname, "../dist/server.js")], {
-  env: { ...process.env, PORT: String(PORT), FLIM_PASSWORD: "sërver", FLIM_FAIL_MAX: "100" },
+  env: { ...process.env, PORT: String(PORT), PULP_PASSWORD: "sërver", PULP_FAIL_MAX: "100" },
   stdio: "ignore",
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const list = async (pw = "sërver") => {
-  const r = await fetch(`http://localhost:${PORT}/rooms`, { headers: { "x-flim-password": encodeURIComponent(pw) } });
+  const r = await fetch(`http://localhost:${PORT}/rooms`, { headers: { "x-pulp-password": encodeURIComponent(pw) } });
   return { status: r.status, text: await r.text() };
 };
 // Joins a room; resolves with the first answer that says how it went, and the socket.
@@ -31,13 +31,13 @@ const join = (room, room_password, name) => new Promise((resolve, reject) => {
     try { await list(); break; } catch (e) { if (i > 50) throw e; await sleep(100); }
   }
   assert.strictEqual((await list("wrong")).status, 401, "browsing needs the server password");
-  assert.strictEqual((await list()).text, "flim-rooms 1\n", "no rooms yet");
+  assert.strictEqual((await list()).text, "pulp-rooms 1\n", "no rooms yet");
 
   const a = await join("beats", "secret", "A");
   assert.strictEqual(a.msg.role, "leader", "the creator leads");
   const b = await join("open room!", undefined, "B");
   assert.strictEqual(b.msg.session, "OPENROOM", "names are cleaned up");
-  assert.strictEqual((await list()).text, "flim-rooms 1\nBEATS\t1\t8\t1\nOPENROOM\t1\t8\t0\n");
+  assert.strictEqual((await list()).text, "pulp-rooms 1\nBEATS\t1\t8\t1\nOPENROOM\t1\t8\t0\n");
 
   assert.strictEqual((await join("BEATS", "nope", "C")).msg.code, "bad_room_password");
   assert.strictEqual((await join("BEATS", undefined, "C")).msg.code, "bad_room_password");

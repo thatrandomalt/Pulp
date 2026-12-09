@@ -1,0 +1,18 @@
+Pulp
+Copyright 2026 thatrandomalt
+
+Pulp is licensed under the Apache License, Version 2.0 (see LICENSE). You may use,
+change and sell it. If you redistribute Pulp or a work based on it, keep this NOTICE
+file and the credit it gives (section 4(d) of the license), and say that you changed it.
+
+Pulp started as a fork of flim by fckwader (https://github.com/fckwader/flim).
+flim was published without a license. The parts of Pulp that come from flim remain
+the work of their author, fckwader; the Apache License above covers what was added
+and changed in Pulp, not flim's original code.
+
+client/common/flim_notes_crdt.h (note merging) is by cashflowbeatz
+(https://github.com/cashflowbeatz), from flim pull request #1, used unchanged, and
+remains his work.
+
+FL Studio is a trademark of Image-Line. Pulp is not made by, affiliated with or
+endorsed by Image-Line, and contains no FL Studio code or files.

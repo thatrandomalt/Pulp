@@ -7,7 +7,7 @@
 #
 # Porting to a new FL build (FLRE_DLL=<path> for a DLL other than the installed FL's):
 #   python flsigs.py --rebase   rows whose pattern still matches once get their new VA; lists the others
-#   (find those by hand, put their VAs in, set FLIM_FL_BUILD), then
+#   (find those by hand, put their VAs in, set PULP_FL_BUILD), then
 #   python flsigs.py            new patterns from the VAs, each checked the way the engine does (one
 #                               match, decodes to va) before anything is written
 #   python flsigs.py --json     only print the DLL's addresses ({name: va}); mk.py uses it for other builds

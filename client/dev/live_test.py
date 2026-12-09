@@ -1,8 +1,8 @@
 # Live sync checks on two FLs started by restart_test.ps1 (A = leader, B = member, FL 2026
 # 26.1.7.5654): make a change in A (or B) through FL's own functions via the probe, wait, compare.
 #   python live_test.py [test ...]            (no names: all, in order; e.g. "mix_insert mix_delete")
-# FLIM_TEST_VST=<.fst of a plugin to load into a mixer slot> (default: Xfer OTT from FL's plugin database).
-# FLIM_TEST_URL=<host:port of the server A and B are in> (default localhost:8080): reconnects, host controls' raw client.
+# PULP_TEST_VST=<.fst of a plugin to load into a mixer slot> (default: Xfer OTT from FL's plugin database).
+# PULP_TEST_URL=<host:port of the server A and B are in> (default localhost:8080): reconnects, host controls' raw client.
 import sys, os, re, time, struct, math, threading
 import fl
 from mk import *
@@ -11,7 +11,7 @@ sys.stdout.reconfigure(errors='replace')                     # project names the
 a, b = probe(A), probe(B)
 ok = fail = 0
 
-# flim only syncs what someone does: a param that moves with nobody at the keyboard is FL's own
+# Pulp only syncs what someone does: a param that moves with nobody at the keyboard is FL's own
 # (automation, modulation). The probe makes no input, so a background "user" keeps tapping an
 # unused key (F24, key up) in both FLs while the tests run.
 quiet = {'on': False}                                           # True: the background user pauses (nobody at the keyboard)
@@ -44,15 +44,15 @@ def closer(pid, secs=4):                        # FL opens name boxes after some
 
 def fl_dir():
     try:
-        for l in open(os.path.join(os.environ['APPDATA'], 'flim', 'flim.ini'), encoding='utf-16'):
+        for l in open(os.path.join(os.environ['APPDATA'], 'Pulp', 'pulp.ini'), encoding='utf-16'):
             if l.startswith('fl_dir='): return l.strip()[7:]
     except OSError: pass
     return r'C:\Program Files\Image-Line\FL Studio 2026'
-VST_FST = os.environ.get('FLIM_TEST_VST', os.path.join(os.environ['USERPROFILE'],
+VST_FST = os.environ.get('PULP_TEST_VST', os.path.join(os.environ['USERPROFILE'],
           r'Documents\Image-Line\FL Studio\Presets\Plugin database\Installed\Effects\VST3\OTT.fst'))
 DELETE_FST = os.path.join(fl_dir(), r'Data\System\(delete) effect.fst')
 TMP = os.environ['TEMP']
-URL = os.environ.get('FLIM_TEST_URL', 'localhost:8080')         # the server A and B are in (reconnects, the raw client)
+URL = os.environ.get('PULP_TEST_URL', 'localhost:8080')         # the server A and B are in (reconnects, the raw client)
 
 def make_wav(path, hz):
     n = 44100
@@ -105,7 +105,7 @@ def t_main_volume():                                            # each person's 
     check('main volume stays local', lambda: rec_get(b, 0x40000000), lambda: before)
 
 def t_mixer_name():
-    a.call(MIXNAME, 2, a.mkstr('FlimMix'), 1)
+    a.call(MIXNAME, 2, a.mkstr('PulpMix'), 1)
     check('mixer name', lambda: mix_name(a, 2), lambda: mix_name(b, 2))
 
 def t_mixer_mute():
@@ -126,7 +126,7 @@ def t_steps():
           lambda: sorted(n[:8] for n in notes(b, pat)), wait=4)
 
 def t_pattern_name():
-    a.call(0x12d0fc0, 2, a.mkstr('FlimPat'))
+    a.call(0x12d0fc0, 2, a.mkstr('PulpPat'))
     check('pattern name', lambda: ustr(a, a.q(pat_rec(a, 2))), lambda: ustr(b, b.q(pat_rec(b, 2))))
 
 def t_timesig():
@@ -134,7 +134,7 @@ def t_timesig():
     check('time signature', lambda: ts(a), lambda: ts(b))
 
 def t_marker():
-    a.call(0x10637c0, arr(a) + 0x21c48, 384, a.mkstr('FlimMark'), 0, 4, 4)
+    a.call(0x10637c0, arr(a) + 0x21c48, 384, a.mkstr('PulpMark'), 0, 4, 4)
     a.call(0xe53810, a.q(a.g(PLFORM)))
     check('playlist marker', lambda: [m[:3] for m in marks(a)], lambda: [m[:3] for m in marks(b)])
 
@@ -145,7 +145,7 @@ def t_add_channel():
 
 def t_chan_name():
     ch = chans(a)[-1]
-    a.call(va(a, a.q(a.q(ch) + 0x70)), ch, a.mkstr('FlimChan'))
+    a.call(va(a, a.q(a.q(ch) + 0x70)), ch, a.mkstr('PulpChan'))
     check('channel rename', lambda: chan_names(a), lambda: chan_names(b))
 
 def t_clip():
@@ -174,7 +174,7 @@ def t_clip_self():
     a.w(rec + 0x34, struct.pack('<f', 1.0)); time.sleep(3)      # (and back, as FL would: also not sent)
 
 def plug_state(p, t, s, tag):                                   # the slot's .fst minus the wrapper header
-    path = os.path.join(TMP, 'flim_live_%s.fst' % tag)          # (the header holds each person's editor window)
+    path = os.path.join(TMP, 'pulp_live_%s.fst' % tag)          # (the header holds each person's editor window)
     if os.path.exists(path): os.remove(path)
     p.call(V(p, 'SAVEPRESET'), p.mkstr(path), 48, fx_slot(p, t, s), 1)
     d = open(path, 'rb').read() if os.path.exists(path) else b''
@@ -193,7 +193,7 @@ def t_vst():
 
 # A knob's "Type in value..." box (TNameEditForm) is a top-level window of its own: typing a value there is work in
 # the plugin window it came from, so that plugin gets checked again (a state-only value, like the sampler's time
-# stretch, went out late). Here: a pattern insert's rename box stands in for it (its pattern op holds flim's tasks
+# stretch, went out late). Here: a pattern insert's rename box stands in for it (its pattern op holds Pulp's tasks
 # until it closes, so the check comes after).
 def t_typein():
     import ctypes
@@ -431,7 +431,7 @@ def t_colors():
     check('channel color', lambda: [a.d(x + 0x78) for x in chans(a)], lambda: [b.d(x + 0x78) for x in chans(b)])
 
 def t_pltrack():
-    a.call(0x12e60f0, arr(a), 3, a.mkstr('FlimTrack'), 0x000000ff)
+    a.call(0x12e60f0, arr(a), 3, a.mkstr('PulpTrack'), 0x000000ff)
     check('playlist track name', lambda: ustr(a, a.q(arr(a) + 3 * 0x114 + 0x24)), lambda: ustr(b, b.q(arr(b) + 3 * 0x114 + 0x24)))
 
 def t_chan_order():
@@ -440,10 +440,10 @@ def t_chan_order():
     a.call(0x1042800, a.q(a.g(0x15e14a0)), 4, a.d(a.g(0x15e3a60)), 1)   # move selected up
     check('channel reorder', lambda: chan_names(a), lambda: chan_names(b), wait=5)
 
-# A tester cancelled a slow project load: FL kept 1 channel of 44, flim sent 43 deletes and emptied the leader's
+# A tester cancelled a slow project load: FL kept 1 channel of 44, Pulp sent 43 deletes and emptied the leader's
 # song too. Most channels gone in one scan is the project: B (a member) loads A's project again, A keeps its channels.
 def call_many(p, pid, fn, arglists):
-    """Call FL function fn (VA) once per (a1, a2, a3) in one main-thread call, so flim's scans see only the end."""
+    """Call FL function fn (VA) once per (a1, a2, a3) in one main-thread call, so Pulp's scans see only the end."""
     import ctypes
     k = ctypes.windll.kernel32
     k.OpenProcess.restype = ctypes.c_void_p; k.VirtualAllocEx.restype = ctypes.c_void_p
@@ -491,7 +491,7 @@ def t_chan_delete():
     check('channel delete', lambda: len(chans(a)), lambda: len(chans(b)), wait=5)
 
 def t_sample():
-    wav, src, dst = (os.path.join(TMP, n) for n in ('flim live test.wav', 'flim_live_ch0.fst', 'flim_live_smp.fst'))
+    wav, src, dst = (os.path.join(TMP, n) for n in ('Pulp live test.wav', 'pulp_live_ch0.fst', 'pulp_live_smp.fst'))
     make_wav(wav, 220 + time.time() % 100)                      # new content each run: a real upload
     a.call(0xf54570, a.mkstr(src), 32, chans(a)[0], 1)
     fst_with_sample(src, dst, wav)
@@ -509,17 +509,17 @@ def wav_in(p, i, tag):                                          # the .wav p's c
         m = re.search(r'[A-Za-z]:\\[^\x00-\x1f]*?\.wav', s[k:].decode('utf-16le', 'replace'))
         if m and os.path.exists(m.group()): return open(m.group(), 'rb').read()
 def t_sample_drop():
-    wav = os.path.join(TMP, 'flim live drop.wav')
+    wav = os.path.join(TMP, 'Pulp live drop.wav')
     make_wav(wav, 600 + time.time() % 100)                      # new content each run: B downloads it
     i = next((i for i in range(len(chans(a))) if wav_in(a, i, 'a') is not None), None)   # a Sampler playing a .wav
     if i is None: print('   (no channel plays a .wav: skipped)'); return
     want, ch = open(wav, 'rb').read(), chans(a)[i]
-    src, dst = (os.path.join(TMP, n) for n in ('flim_live_sampler.fst', 'flim_live_sampler2.fst'))
+    src, dst = (os.path.join(TMP, n) for n in ('pulp_live_sampler.fst', 'pulp_live_sampler2.fst'))
     a.call(V(a, 'SAVEPRESET'), a.mkstr(src), 32, ch, 1)
     fst_with_sample(src, dst, wav, replace=True)
     a.call(V(a, 'LOADPRESET'), a.mkstr(dst), 32, ch, 1)
     check('another sample into a Sampler', lambda: (wav_in(a, i, 'a') == want, True), lambda: (True, wav_in(b, i, 'b') == want), wait=15)
-    # LoadPresetFile can leave FL's running-loads count (FLLOADS) raised; flim, which waits while FL loads, then
+    # LoadPresetFile can leave FL's running-loads count (FLLOADS) raised; Pulp, which waits while FL loads, then
     # held everything on that FL for good
     check('...FL\'s load count back to 0', lambda: a.d(a.g(0x15e3908)), lambda: 0)
 
@@ -557,7 +557,7 @@ def fst_with_sf2(src, dst, sf2):
     out[j + 4:j + 8] = struct.pack('<I', len(out) - j - 8)
     open(dst, 'wb').write(out)
 def sf2_in(p, ch, tag):                                  # (path, bytes) of the soundfont p's channel ch points at
-    path = os.path.join(TMP, 'flim_live_sf2_%s.fst' % tag)
+    path = os.path.join(TMP, 'pulp_live_sf2_%s.fst' % tag)
     if os.path.exists(path): os.remove(path)
     p.call(V(p, 'SAVEPRESET'), p.mkstr(path), 32, chans(p)[ch], 1)
     d = open(path, 'rb').read() if os.path.exists(path) else b''
@@ -566,13 +566,13 @@ def sf2_in(p, ch, tag):                                  # (path, bytes) of the 
     return f, (open(f, 'rb').read() if f and os.path.exists(f) else None)
 def t_sf2():
     if not os.path.exists(SF2_FST): print('   (no %s: SF2 test skipped)' % SF2_FST); return
-    folder = os.path.join(os.environ['USERPROFILE'], 'Documents', 'flim live test soundfonts')
+    folder = os.path.join(os.environ['USERPROFILE'], 'Documents', 'Pulp live test soundfonts')
     os.makedirs(folder, exist_ok=True)
     for k, name in enumerate(('Strings A.sf2', 'Strings B.sf2')):
         sf2 = os.path.join(folder, name)
         with open(sf2, 'wb') as f:                       # a real upload each run: a new tail (RIFF readers stop at its end)
-            f.write(open(os.path.join(fl_dir(), r'Data\Patches\Soundfonts\STR_Ensemble.sf2'), 'rb').read() + b'flim%f' % time.time())
-        dst = os.path.join(TMP, 'flim_live_sf2_%d.fst' % k)
+            f.write(open(os.path.join(fl_dir(), r'Data\Patches\Soundfonts\STR_Ensemble.sf2'), 'rb').read() + b'Pulp%f' % time.time())
+        dst = os.path.join(TMP, 'pulp_live_sf2_%d.fst' % k)
         fst_with_sf2(SF2_FST, dst, sf2)
         if k == 0: a.call(0x1004230, -1, 0, 1)            # a new channel; then the second soundfont into the same one
         a.call(0xf54760, a.mkstr(dst), 32, chans(a)[-1], 1)
@@ -587,7 +587,7 @@ def t_sf2():
 def t_drift():
     import ctypes
     def state(t, s):
-        path = os.path.join(TMP, 'flim_live_drift.fst')
+        path = os.path.join(TMP, 'pulp_live_drift.fst')
         if os.path.exists(path): os.remove(path)
         a.call(V(a, 'SAVEPRESET'), a.mkstr(path), 48, fx_slot(a, t, s), 1)
         return open(path, 'rb').read() if os.path.exists(path) else b''
@@ -645,7 +645,7 @@ def t_mix_append():
 # known with the insert and never went out ("mixer names differ", a reload after each one).
 def t_mix_named_insert():
     pos = 5
-    mix_insert(a, pos); a.call(MIXNAME, pos, a.mkstr('Routed here'), 1)   # (in one go: before flim's scan sees the insert)
+    mix_insert(a, pos); a.call(MIXNAME, pos, a.mkstr('Routed here'), 1)   # (in one go: before Pulp's scan sees the insert)
     check('mixer: a new track named at once: B has the name', lambda: mix_name(b, pos), lambda: 'Routed here', wait=8)
     check('mixer: names equal', lambda: [mix_name(a, t) for t in range(mix_count(a))], lambda: [mix_name(b, t) for t in range(mix_count(b))], wait=4)
 
@@ -765,7 +765,7 @@ def t_clip_hold():
     check('...emptied again', lambda: [c for c in clips(b, 0)[1] if c[12:14] == struct.pack('<H', 490)], lambda: [], wait=5)
 
 # Quick mute + unmute. While audio runs FL fades a mute out, and an unmute during the fade is lost: the
-# two queued behind other work apply as one, and a track that ends up against flim's apply gets it again.
+# two queued behind other work apply as one, and a track that ends up against Pulp's apply gets it again.
 def t_mute_fast():
     import ctypes
     t, sleep = 4, ctypes.cast(ctypes.windll.kernel32.Sleep, ctypes.c_void_p).value
@@ -854,7 +854,7 @@ def add_named(p, pos, name):
 def t_chan_insert():
     add_named(a, 1, 'Ins1')
     check('channel inserted at 1', lambda: chan_names(a), lambda: chan_names(b), wait=8)
-    for k, pos in enumerate((0, 3, -1)): add_named(a, pos, 'Burst%d' % k)    # faster than flim's 0.5 s scan
+    for k, pos in enumerate((0, 3, -1)): add_named(a, pos, 'Burst%d' % k)    # faster than Pulp's 0.5 s scan
     check('3 channels inserted at once', lambda: chan_names(a), lambda: chan_names(b), wait=10)
     a.call(0x1004a60, 2, 0, 3); add_named(a, 1, 'AfterDel')                  # a delete and an insert together
     check('delete + insert at once', lambda: chan_names(a), lambda: chan_names(b), wait=10)
@@ -865,16 +865,16 @@ def t_chan_insert():
     check('clone into 1: its volume', lambda: rec_get(a, 1 << 16), lambda: rec_get(b, 1 << 16), wait=10)
 
 def chan_state_bytes(p, i, tag):
-    path = os.path.join(TMP, 'flim_live_chstate_%s.fst' % tag)
+    path = os.path.join(TMP, 'pulp_live_chstate_%s.fst' % tag)
     p.call(V(p, 'SAVEPRESET'), p.mkstr(path), 32, chans(p)[i], 1)
     return open(path, 'rb').read()
 
 # The shared folder: the same files everywhere, newest wins (the replaced one is backed up), programs and
-# flim's partial downloads stay put, and a sample loaded from it keeps its path on the other side. The two
-# FLs on this PC each have their own (restart_test.ps1: FLIM_SHARED_DIR).
-SH_A, SH_B = (os.path.join(TMP, 'flim_shared_' + x) for x in 'AB')
+# Pulp's partial downloads stay put, and a sample loaded from it keeps its path on the other side. The two
+# FLs on this PC each have their own (restart_test.ps1: PULP_SHARED_DIR).
+SH_A, SH_B = (os.path.join(TMP, 'pulp_shared_' + x) for x in 'AB')
 def rd(p): return open(p, 'rb').read() if os.path.exists(p) else None
-def engine_cmd(pid, kind, text=None):                           # what flim.exe's window sends the engine (GUI_*)
+def engine_cmd(pid, kind, text=None):                           # what pulp.exe's window sends the engine (GUI_*)
     import ctypes, ctypes.wintypes as W
     u32 = ctypes.windll.user32
     u32.FindWindowExW.restype = W.HWND
@@ -883,7 +883,7 @@ def engine_cmd(pid, kind, text=None):                           # what flim.exe'
     class CDS(ctypes.Structure): _fields_ = [('dwData', ctypes.c_size_t), ('cbData', W.DWORD), ('lpData', ctypes.c_void_p)]
     h = None
     while True:
-        h = u32.FindWindowExW(W.HWND(-3), h, 'FlimTasks', None)   # HWND_MESSAGE
+        h = u32.FindWindowExW(W.HWND(-3), h, 'PulpTasks', None)   # HWND_MESSAGE
         if not h: return False
         p = W.DWORD(); u32.GetWindowThreadProcessId(h, ctypes.byref(p))
         if p.value == pid: break
@@ -899,7 +899,7 @@ def t_shared():
     fb = os.path.join(SH_B, rel)
     os.makedirs(os.path.dirname(fa), exist_ok=True)
     make_wav(fa, 200 + int(tag) % 100)
-    for junk in ('tool %s.exe' % tag, '~flim-%s.part' % tag, 'pack %s.zip.crdownload' % tag): open(os.path.join(SH_A, junk), 'wb').write(b'MZ junk')
+    for junk in ('tool %s.exe' % tag, '~pulp-%s.part' % tag, 'pack %s.zip.crdownload' % tag): open(os.path.join(SH_A, junk), 'wb').write(b'MZ junk')
     check('shared: A\'s new file reaches B', lambda: rd(fa), lambda: rd(fb), wait=20)
     old = rd(fa)
     time.sleep(1.5)
@@ -907,11 +907,11 @@ def t_shared():
     check('shared: B\'s newer version reaches A', lambda: rd(fa), lambda: rd(fb), wait=20)
     bak = glob.glob(os.path.join(os.path.dirname(SH_A), 'Shared backups', '*', rel))
     check('shared: A\'s old one is in Shared backups', lambda: any(rd(x) == old for x in bak), lambda: True)
-    check('shared: programs and unfinished files stay put', lambda: [os.path.exists(os.path.join(SH_B, j)) for j in ('tool %s.exe' % tag, '~flim-%s.part' % tag, 'pack %s.zip.crdownload' % tag)], lambda: [False] * 3)
+    check('shared: programs and unfinished files stay put', lambda: [os.path.exists(os.path.join(SH_B, j)) for j in ('tool %s.exe' % tag, '~pulp-%s.part' % tag, 'pack %s.zip.crdownload' % tag)], lambda: [False] * 3)
     fb2 = os.path.join(SH_B, 'pad %s.wav' % tag)
     make_wav(fb2, 330)
     check('shared: B\'s new file reaches A', lambda: rd(os.path.join(SH_A, 'pad %s.wav' % tag)), lambda: rd(fb2), wait=20)
-    src = os.path.join(TMP, 'flim_live_old_pad.wav')            # copied over it: a 2019 file (a copy keeps its date)
+    src = os.path.join(TMP, 'pulp_live_old_pad.wav')            # copied over it: a 2019 file (a copy keeps its date)
     make_wav(src, 777); os.utime(src, (1560000000, 1560000000))
     time.sleep(1)
     shutil.copy2(src, os.path.join(SH_A, 'pad %s.wav' % tag))
@@ -924,7 +924,7 @@ def t_shared():
     # a channel playing a file at B's shared path (between real PCs it's the same path for everyone; here only
     # B takes it for its shared folder): B leaves it as it is instead of pointing it at a downloaded copy
     pad = os.path.join(SH_B, 'pad %s.wav' % tag)
-    src, dst = (os.path.join(TMP, n) for n in ('flim_live_ch0.fst', 'flim_live_shsmp.fst'))
+    src, dst = (os.path.join(TMP, n) for n in ('pulp_live_ch0.fst', 'pulp_live_shsmp.fst'))
     a.call(0xf54570, a.mkstr(src), 32, chans(a)[0], 1)
     fst_with_sample(src, dst, pad)
     a.call(0x1004230, -1, 0, 1)
@@ -937,7 +937,7 @@ def t_chan_race():
     check('both insert at once: same list after', lambda: chan_names(a), lambda: chan_names(b), wait=30)
 
 # B plays while A's notes land in patterns B has no note array for yet. FL makes one then under its song
-# lock, which its audio thread holds while it waits for the note lock: flim holding the note lock around
+# lock, which its audio thread holds while it waits for the note lock: Pulp holding the note lock around
 # that deadlocked FL (hang report 2026-10-21 175345).
 PLAYING = 0x193fb0c                                             # int: FL is playing
 def space(pid):                                                 # FL's play / stop key
@@ -1004,7 +1004,7 @@ def t_auto_clip():
     quiet['on'] = False
     check('automated value stays each FL\'s own', lambda: rec_get(b, target), lambda: before)
 def t_auto_add():                                               # another link out of a clip in the middle: B's loader
-    srcs = sorted(set(l[0] for l in links(a)))                  # appends it (unsorted), flim sorts
+    srcs = sorted(set(l[0] for l in links(a)))                  # appends it (unsorted), Pulp sorts
     src = srcs[len(srcs) // 2]
     r = a.call(0xf82530, 8)                                     # FL's new link record (8: internal)
     a.w(r + 8, struct.pack('<IIIIi', src, 0, mix_id(6, 0x1fc0), 8, 469))
@@ -1055,13 +1055,13 @@ def t_auto_hand():
     rec_set(a, v3, 2000)
     check('automated, stopped again: A\'s move reaches B', lambda: (rec_get(a, v3), rec_get(b, v3)), lambda: (2000, 2000), wait=5)
 
-# FL's "Move down" on a track's first effect swaps two slot objects inside the track (sub_1233B30); flim
+# FL's "Move down" on a track's first effect swaps two slot objects inside the track (sub_1233B30); Pulp
 # took slot 0's object for the track and replayed it as a track deleted and inserted.
 CURSLOT = 0x15e2c38                                             # global -> the effect slot whose menu is open
 def slot_plugin(p, t, s, tag):                                  # the plugin's name in an effect slot ('' = empty)
     import flp
     if not has_plug(p, t, s): return ''
-    path = os.path.join(TMP, 'flim_live_slot_%s.fst' % tag)
+    path = os.path.join(TMP, 'pulp_live_slot_%s.fst' % tag)
     if os.path.exists(path): os.remove(path)
     p.call(V(p, 'SAVEPRESET'), p.mkstr(path), 48, fx_slot(p, t, s), 1)
     for e, v in flp.events(open(path, 'rb').read()):
@@ -1148,13 +1148,13 @@ def t_midi_input():
 def smp_frames(p, c): s = p.q(c + 0x330); return p.d(s + 0x94) if s else None
 def t_sample_compressed():
     import subprocess
-    if not os.environ.get('ISO_NOLOCAL_B') and not os.environ.get('FLIM_TEST_NOLOCAL_B'):
-        print('   (B uses local copies: sample_compressed needs -NoLocalB, set FLIM_TEST_NOLOCAL_B=1: skipped)'); return
+    if not os.environ.get('ISO_NOLOCAL_B') and not os.environ.get('PULP_TEST_NOLOCAL_B'):
+        print('   (B uses local copies: sample_compressed needs -NoLocalB, set PULP_TEST_NOLOCAL_B=1: skipped)'); return
     for ext in ('mp3', 'flac', 'ogg'):
-        f = os.path.join(TMP, 'flim live %s %d.%s' % (ext, os.getpid(), ext))
+        f = os.path.join(TMP, 'Pulp live %s %d.%s' % (ext, os.getpid(), ext))
         hz = 300 + int(time.time() * 7) % 400                   # new content each run: a real upload
         subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=%d:d=2.5:sample_rate=44100' % hz, '-ac', '2', f], check=True)
-        src, dst = os.path.join(TMP, 'flim_live_cmp0.fst'), os.path.join(TMP, 'flim_live_cmp.fst')
+        src, dst = os.path.join(TMP, 'pulp_live_cmp0.fst'), os.path.join(TMP, 'pulp_live_cmp.fst')
         a.call(0xf54570, a.mkstr(src), 32, chans(a)[0], 1)
         fst_with_sample(src, dst, f)
         pos = os.path.getsize(LOG); n = len(chans(a))
@@ -1208,7 +1208,7 @@ def t_slot_move():
     check('effect move: links follow', lambda: links(a), lambda: links(b), wait=10)
 
 # Quick changes: bursts of everyday edits as fast as a person clicks, first from A alone, then from both at
-# once; afterwards everything the two FLs share must be the same. FLIM_STRESS_SEED / _OPS vary it.
+# once; afterwards everything the two FLs share must be the same. PULP_STRESS_SEED / _OPS vary it.
 def shared_state(p):
     n = mix_count(p)
     return {'channels': chan_names(p), 'mixer names': [mix_name(p, t) for t in range(n)], 'mutes': mutes(p),
@@ -1217,7 +1217,7 @@ def shared_state(p):
             'links': links(p), 'notes': [unsel(notes(p, pt)) for pt in range(1, 12)], 'clips': sorted(r[:16] for r in clips(p)[1])}
 def t_stress():
     import random
-    rnd = random.Random(int(os.environ.get('FLIM_STRESS_SEED', '7')))
+    rnd = random.Random(int(os.environ.get('PULP_STRESS_SEED', '7')))
     src = next(iter(notes(a, 1)), bytes(24))
     def inner(p): return rnd.randrange(1, mix_count(p) - 1)
     def rename_ch(p, k): c = rnd.choice(chans(p)); p.call(va(p, p.q(p.q(c) + 0x70)), c, p.mkstr('S%d' % k))
@@ -1240,7 +1240,7 @@ def t_stress():
         p.call(PATLENUPD, pat, 1)                               # as FL's own note editing: the pattern's length again
     def autoclip(p, k): p.call(0x1191a50, mix_id(inner(p), 0x1fc0), 1, 0, 1, 1)
     ops = [rename_ch, add_ch, del_ch, mute, mixname, vol, route, mixins, mixmove, fxmove, note, note, vol, mute, autoclip]
-    n = int(os.environ.get('FLIM_STRESS_OPS', '40'))
+    n = int(os.environ.get('PULP_STRESS_OPS', '40'))
     for phase, who in (('A alone', (a,)), ('both', (a, b))):
         for k in range(n):
             p = rnd.choice(who); op = rnd.choice(ops)
@@ -1315,14 +1315,14 @@ def t_stress_both():
                 if 'kind":"state.req"' in l and 'OP out' in l or 'PROJECT received' in l: st['loading'] = True
                 elif 'PROJECT caught up' in l: st['loading'] = False    # (its held changes have run too)
             return st['loading']
-        for k in range(int(os.environ.get('FLIM_STRESS_OPS', '40'))):
+        for k in range(int(os.environ.get('PULP_STRESS_OPS', '40'))):
             t0 = time.time()
             while reloading() and time.time() - t0 < 15: time.sleep(0.2)
             try: rnd.choice(ops)(k * 2 + odd)
             except Exception as e: print('   op on %s: %s' % ('AB'[odd], e))
             time.sleep(rnd.choice((0.0, 0.02, 0.05, 0.15)))
     pos0 = os.path.getsize(LOG)
-    seed = int(os.environ.get('FLIM_STRESS_SEED', '11'))
+    seed = int(os.environ.get('PULP_STRESS_SEED', '11'))
     ts = [threading.Thread(target=worker, args=(p, odd, seed + odd * 1000)) for odd, p in ((0, a), (1, b))]
     for t in ts: t.start()
     for t in ts: t.join()
@@ -1366,7 +1366,7 @@ def open_song(p, pid, path):
             if len(btns) == 3: fl.post_click(btns[1]); return
 
 def t_solo_song():
-    path = os.path.join(TMP, 'flim_live_soloed.flp')
+    path = os.path.join(TMP, 'pulp_live_soloed.flp')
     a.call(SOLO, 3, 1, 2); time.sleep(1.5)
     a.call(V(a, 'SAVEPROJ'), a.mkstr(path), 0)
     a.call(SOLO, 3, 0, 2); time.sleep(1.5)
@@ -1384,7 +1384,7 @@ def t_solo_song():
 # the load) and a small popup says why; afterwards they get through again.
 def t_reload_lock():
     import ctypes
-    path = os.path.join(TMP, 'flim_live_reload.flp')
+    path = os.path.join(TMP, 'pulp_live_reload.flp')
     a.call(V(a, 'SAVEPROJ'), a.mkstr(path), 0)
     main_b = next(w[1] for w in fl.windows((B,)) if w[2] == 'TFruityLoopsMainForm')
     pos = os.path.getsize(LOG)
@@ -1396,9 +1396,9 @@ def t_reload_lock():
             ctypes.windll.user32.PostMessageW(main_b, 0x0100, 0x87, 1)
             ctypes.windll.user32.PostMessageW(main_b, 0x0101, 0x87, 0xC0000001)
             time.sleep(0.1)
-            seen['popup'] = seen['popup'] or any(w[2] == 'FlimSaving' for w in fl.windows((B,)))
+            seen['popup'] = seen['popup'] or any(w[2] == 'PulpSaving' for w in fl.windows((B,)))
         while not seen['popup'] and time.time() - t0 < 20 and not any('PROJECT settled' in l for l in log_since(pos, B)):
-            seen['popup'] = any(w[2] == 'FlimSaving' for w in fl.windows((B,)))   # (it opens once FL's main thread is free)
+            seen['popup'] = any(w[2] == 'PulpSaving' for w in fl.windows((B,)))   # (it opens once FL's main thread is free)
             time.sleep(0.05)
     t = threading.Thread(target=press, daemon=True); t.start()
     open_song(a, A, path)
@@ -1413,7 +1413,7 @@ def t_reload_lock():
     time.sleep(1)
     check("reload lock: B's keys get through after", lambda: any('held off' in l for l in log_since(pos2, B)), lambda: False, wait=0)
 
-# Host controls (the leader's, through its engine as flim's window sends them: GUI_ADMIN; the server must allow the
+# Host controls (the leader's, through its engine as Pulp's window sends them: GUI_ADMIN; the server must allow the
 # leader: the Node server does, the built-in host with "Let the session leader use the people controls too").
 GUI_RESYNC, GUI_ADMIN = 8, 10
 def fl_id(pid):                                                 # its id in the session ("I am A (fl-...)")
@@ -1429,7 +1429,7 @@ def logged(pos, pid, text, wait=0):
         time.sleep(0.25)
 
 class RawWs:                                                    # a bare WebSocket client, no FL: what the server lets through
-    def __init__(self, uid, name, room='FLIM'):
+    def __init__(self, uid, name, room='PULP'):
         import socket, base64
         host, port = URL.split('://')[-1].split(':')
         self.s = socket.create_connection((host, int(port)), timeout=5)
@@ -1441,7 +1441,7 @@ class RawWs:                                                    # a bare WebSock
         self.send({'t': 'join_room', 'room': room, 'password': '', 'caps': ['notes.merge'], 'user': {'id': uid, 'name': name}})
     def send(self, obj):
         import json
-        d, m = json.dumps(obj, separators=(',', ':')).encode(), os.urandom(4)   # (compact, as flim sends: host.c relays it as is)
+        d, m = json.dumps(obj, separators=(',', ':')).encode(), os.urandom(4)   # (compact, as Pulp sends: host.c relays it as is)
         h = bytes([0x81, 0x80 | len(d)]) if len(d) < 126 else bytes([0x81, 0xfe]) + struct.pack('>H', len(d))
         self.s.sendall(h + m + bytes(c ^ m[i & 3] for i, c in enumerate(d)))
     def _need(self, n):
@@ -1580,7 +1580,7 @@ def t_glow():
         if h not in was: a.call(show, o, 0)
     time.sleep(1)
 
-# Merge mode (restart with FLIM_NOTES_MODE=merge on the FL that creates the room; skipped otherwise): notes two people
+# Merge mode (restart with PULP_NOTES_MODE=merge on the FL that creates the room; skipped otherwise): notes two people
 # edit in the same pattern and channel at once are all kept, on both FLs.
 def t_merge():
     if not logged(0, A, '"notes":"merge"'): print('   (the session locks notes: skipped)'); return

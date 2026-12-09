@@ -1,5 +1,5 @@
-// flim's built-in server (host.c): the same protocol as server/ (WebSocket relay + sample store),
-// run inside flim.exe so hosting needs nothing installed.
+// Pulp's built-in server (host.c): the same protocol as server/ (WebSocket relay + sample store),
+// run inside pulp.exe so hosting needs nothing installed.
 #pragma once
 #include <windows.h>
 
@@ -16,11 +16,11 @@ int  host_people(HostPerson *out, int max);
 // Host controls, from this PC: action "give_host" / "kick" / "ban_ip" / "sync_only" (on = 1 / 0) / "unban" (lifts a
 // kick and an IP ban) for the person with that id. 1 = done; else err says why not.
 int  host_admin(const char *action, const char *id, int on, char *err, int errcap);
-// 1: the session leader may use the host controls too (from their flim window). Default 0.
+// 1: the session leader may use the host controls too (from their Pulp window). Default 0.
 void host_leader_controls(int on);
 // 1: sessions started from now on merge notes two people edit at once, instead of locking. Default 0.
 void host_set_notes_merge(int on);
-// People per session, the leader included (2..64). Default 8; flim.ini host_max_people.
+// People per session, the leader included (2..64). Default 8; pulp.ini host_max_people.
 void host_set_max_people(int n);
 // This PC's address on its local network (the interface that reaches the internet). 0 = none.
 int  host_lan_ip(wchar_t *out, int cap);

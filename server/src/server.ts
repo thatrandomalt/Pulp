@@ -7,23 +7,24 @@ import { Client, Session, send } from "./session";
 
 const PORT = Number(process.env.PORT ?? 8080);
 const MAX_PAYLOAD = 64 * 1024 * 1024; // 64 MB — an .flp snapshot in base64
-// Shared server password (Fly: `fly secrets set FLIM_PASSWORD=...`). Unset = open server (local dev).
-const PASSWORD = process.env.FLIM_PASSWORD ?? "";
-if (!PASSWORD) console.warn("FLIM_PASSWORD is not set: anyone who knows the URL can join.");
+// Shared server password (Fly: `fly secrets set PULP_PASSWORD=...`). Unset = open server (local dev).
+// Every setting also takes its flim name (FLIM_PASSWORD, ...): a server updated from flim keeps its password.
+const PASSWORD = process.env.PULP_PASSWORD ?? process.env.FLIM_PASSWORD ?? "";
+if (!PASSWORD) console.warn("PULP_PASSWORD is not set: anyone who knows the URL can join.");
 
 // Limits for a server open to the internet (from upstream flim's public server):
 // open WebSockets per IP, so one visitor can't fill the machine;
-const MAX_CONNS_PER_IP = Number(process.env.FLIM_MAX_CONNS_PER_IP ?? 12);
+const MAX_CONNS_PER_IP = Number(process.env.PULP_MAX_CONNS_PER_IP ?? process.env.FLIM_MAX_CONNS_PER_IP ?? 12);
 // wrong passwords (WebSocket or sample store key) per IP: after FAIL_MAX in FAIL_WINDOW_MS that IP is refused
 // until the window has passed, so a password can't be guessed by reconnecting;
-const FAIL_MAX = Number(process.env.FLIM_FAIL_MAX ?? 8);
+const FAIL_MAX = Number(process.env.PULP_FAIL_MAX ?? process.env.FLIM_FAIL_MAX ?? 8);
 const FAIL_WINDOW_MS = 10 * 60_000;
 // messages per connection, a token bucket (RATE_PER_S, burst RATE_BURST): beyond it the connection is closed;
-// flim's own traffic (cursors every 50 ms, bursts of edits) stays far below it;
-const RATE_PER_S = Number(process.env.FLIM_RATE_PER_S ?? 400);
-const RATE_BURST = Number(process.env.FLIM_RATE_BURST ?? 4000);
+// Pulp's own traffic (cursors every 50 ms, bursts of edits) stays far below it;
+const RATE_PER_S = Number(process.env.PULP_RATE_PER_S ?? process.env.FLIM_RATE_PER_S ?? 400);
+const RATE_BURST = Number(process.env.PULP_RATE_BURST ?? process.env.FLIM_RATE_BURST ?? 4000);
 // people per session (the leader included), and how soon a connection must host / join.
-const MAX_PEOPLE = Number(process.env.FLIM_MAX_PEOPLE ?? 8);
+const MAX_PEOPLE = Number(process.env.PULP_MAX_PEOPLE ?? process.env.FLIM_MAX_PEOPLE ?? 8);
 const JOIN_TIMEOUT_MS = 20_000;
 
 const fails = new Map<string, { n: number; since: number }>(); // ip -> wrong passwords in the current window
@@ -59,22 +60,22 @@ function badRoomPassword(ws: WebSocket, ip: string, code: string, user: UserInfo
   setTimeout(() => ws.close(4001, "bad_room_password"), 1000);
 }
 
-// The room browser: one line per room, as plain text (flim.exe's window reads it). The password is the
+// The room browser: one line per room, as plain text (pulp.exe's window reads it). The password is the
 // server's, percent-encoded (headers aren't UTF-8).
 function roomList(): string {
   const rows = [...sessions.values()].sort((a, b) => a.code.localeCompare(b.code))
     .map((s) => `${s.code}\t${s.othersThan("")}\t${MAX_PEOPLE}\t${s.passwordHash ? 1 : 0}\n`);
-  return "flim-rooms 1\n" + rows.join("");
+  return "pulp-rooms 1\n" + rows.join("");
 }
 function roomListPasswordOk(req: http.IncomingMessage): boolean {
-  try { return passwordOk(decodeURIComponent(String(req.headers["x-flim-password"] ?? ""))); }
+  try { return passwordOk(decodeURIComponent(String(req.headers["x-pulp-password"] ?? ""))); }
   catch { return false; }
 }
 
 // A room that merges notes can't take a client that can't: its edits would never reach the others.
 function cantMerge(ws: WebSocket, session: Session, caps: unknown): boolean {
   if (session.notes !== "merge" || (Array.isArray(caps) && caps.includes(CAP_NOTES_MERGE))) return false;
-  fail(ws, "notes_merge", "This room merges notes, which your flim can't do yet. Update flim to join.");
+  fail(ws, "notes_merge", "This room merges notes, which your Pulp can't do yet. Update Pulp to join.");
   setTimeout(() => ws.close(4004, "notes_merge"), 200);
   return true;
 }
@@ -109,7 +110,7 @@ const httpServer = http.createServer((req, res) => {
     res.end(roomList());
   } else if (req.url === "/health" || req.url === "/") {
     res.writeHead(200, { "content-type": "text/plain" });
-    res.end("flim-server ok\n");
+    res.end("pulp-server ok\n");
   } else {
     res.writeHead(404);
     res.end();
@@ -224,7 +225,7 @@ wss.on("connection", (ws, req) => {
       if (msg.t === "join_room") {
         // join-or-create a named room; first in becomes leader. Lets two
         // clients meet without copying a session code.
-        const code = String(msg.room ?? "").toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 32) || "FLIM";
+        const code = String(msg.room ?? "").toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 32) || "PULP";
         let session = sessions.get(code);
         if (!session) {
           const client: Client = { ws, user: sanitizeUser(msg.user), role: "leader", alive: true, ip };
@@ -344,5 +345,5 @@ wss.on("close", () => {
 });
 
 httpServer.listen(PORT, () => {
-  console.log(`flim-server listening on :${PORT}`);
+  console.log(`pulp-server listening on :${PORT}`);
 });

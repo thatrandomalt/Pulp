@@ -19,7 +19,7 @@
 #define IDC_M_SHARED     1116      // open the shared folder
 #define IDC_M_SONG       1115      // song name for an untitled project (optional)
 #define IDC_M_AUTOATTACH 1117      // attach to a running FL by itself / let me pick the FL process
-#define IDC_M_CLEARCACHE 1118      // delete flim's caches (asks first; not while FL runs or hosting)
+#define IDC_M_CLEARCACHE 1118      // delete Pulp's caches (asks first; not while FL runs or hosting)
 #define IDD_PICKFL       103       // pick the FL process (auto-attach off)
 #define IDD_ROOMS        104       // a dedicated server's rooms: browse, join, create
 #define IDC_P_LIST       1140
@@ -43,7 +43,7 @@
 #define IDC_H_STATUS     1125
 #define IDC_H_SHARE      1126
 #define IDC_H_COPY       1127
-#define IDC_H_MAXPEOPLE  1129      // people per session (the built-in host), flim.ini host_max_people
+#define IDC_H_MAXPEOPLE  1129      // people per session (the built-in host), pulp.ini host_max_people
 #define IDC_H_LEADERCTL  1128      // the session leader may use the people controls too (hosting without FL here)
 #define IDC_PL_LIST      1150      // people in the session (host controls)
 #define IDC_PL_HOST      1151      //   make the selected person the session leader (asks first)
@@ -59,5 +59,5 @@
 #define IDC_S_CURSORS    1135      //          the others' mouse arrows shown / not
 #define IDC_S_RESYNC     1136      //          load the session leader's project again (asks first)
 
-// Engine: flim's startup splash (shown instead of FL's Title.png, only in flim's FL)
+// Engine: Pulp's startup splash (shown instead of FL's Title.png, only in Pulp's FL)
 #define IDR_SPLASH       301

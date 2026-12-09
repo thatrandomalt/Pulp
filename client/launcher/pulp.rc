@@ -1,13 +1,13 @@
 #include <windows.h>
-#include "../common/flim_res.h"
-#include "../common/flim_version.h"
-// flim.exe icon (the bean, built by gen_icon.py). FL's own exe is untouched.
-IDI_FLIM ICON "flim.ico"
-1 ICON "flim.ico"
+#include "../common/pulp_res.h"
+#include "../common/pulp_version.h"
+// pulp.exe icon (the orange, art/pulp.png, built by gen_icon.py). FL's own exe is untouched.
+IDI_PULP ICON "pulp.ico"
+1 ICON "pulp.ico"
 
 IDD_SETUP DIALOGEX 0, 0, 300, 150
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "flim setup"
+CAPTION "Pulp setup"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     LTEXT           "Where is FL Studio 2026 installed? (the folder that contains FL64.exe)", -1, 10, 10, 280, 10
@@ -17,7 +17,7 @@ BEGIN
     LTEXT           "Your name (what other people in the session see):", -1, 10, 60, 280, 10
     EDITTEXT        IDC_NAME, 10, 73, 140, 14, ES_AUTOHSCROLL
     LTEXT           "Letters, digits, spaces, - _ .\nUp to 24 characters.", -1, 156, 72, 134, 20
-    LTEXT           "You can change these later in flim's window.", -1, 10, 104, 280, 10
+    LTEXT           "You can change these later in Pulp's window.", -1, 10, 104, 280, 10
     DEFPUSHBUTTON   "OK", IDOK, 184, 126, 56, 16
     PUSHBUTTON      "Cancel", IDCANCEL, 244, 126, 46, 16
 END
@@ -27,7 +27,7 @@ STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSM
 CAPTION "Which FL Studio?"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    LTEXT           "Pick the FL Studio to use with flim:", -1, 10, 8, 400, 10
+    LTEXT           "Pick the FL Studio to use with Pulp:", -1, 10, 8, 400, 10
     LISTBOX         IDC_P_LIST, 10, 20, 400, 82, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
     DEFPUSHBUTTON   "OK", IDOK, 304, 108, 50, 15
     PUSHBUTTON      "Cancel", IDCANCEL, 360, 108, 50, 15
@@ -52,7 +52,7 @@ END
 
 IDD_MAIN DIALOGEX 0, 0, 560, 392
 STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME
-CAPTION "flim"
+CAPTION "Pulp"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     LTEXT           "Your name:", -1, 10, 11, 42, 10
@@ -121,8 +121,8 @@ BEGIN
 END
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     FLIM_VER_Y, FLIM_VER_M, FLIM_VER_D, 0
-PRODUCTVERSION  FLIM_VER_Y, FLIM_VER_M, FLIM_VER_D, 0
+FILEVERSION     PULP_VER_Y, PULP_VER_M, PULP_VER_D, 0
+PRODUCTVERSION  PULP_VER_Y, PULP_VER_M, PULP_VER_D, 0
 FILEOS          VOS_NT_WINDOWS32
 FILETYPE        VFT_APP
 BEGIN
@@ -130,10 +130,10 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "ProductName",     "flim"
-            VALUE "FileDescription", "flim"
-            VALUE "FileVersion",     FLIM_VERSION
-            VALUE "ProductVersion",  FLIM_VERSION
+            VALUE "ProductName",     "Pulp"
+            VALUE "FileDescription", "Pulp"
+            VALUE "FileVersion",     PULP_VERSION
+            VALUE "ProductVersion",  PULP_VERSION
         END
     END
     BLOCK "VarFileInfo"

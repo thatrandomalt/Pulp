@@ -1,9 +1,9 @@
-# flim-server on fly.io. Set your own app name (or let `fly launch --name <name>` do it).
+# pulp-server on fly.io. Set your own app name (or let `fly launch --name <name>` do it).
 #
 # See https://fly.io/docs/reference/configuration/ for information about how to use this file.
 #
 
-app = 'your-flim-app'
+app = 'your-pulp-app'
 primary_region = 'iad'
 
 [build]

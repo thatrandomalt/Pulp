@@ -1,12 +1,16 @@
-# FL Studio 2026 internals used by flim
+# FL Studio 2026 internals used by Pulp
 
-What flim relies on inside `FLEngine_x64.dll` of **FL Studio 26.1.7.5654**, found with IDA (Hex-Rays)
+What Pulp relies on inside `FLEngine_x64.dll` of **FL Studio 26.1.7.5654**, found with IDA (Hex-Rays)
 and checked live with the probe. Addresses are VAs with image base `0x400000` (runtime address =
 module base + VA - 0x400000); `sub_XXXXXX` is IDA's name for the function at that VA. The names in
 the "what" column are ours: the binary has almost none. Every FL update moves all of this; the "how
-found" notes are the way back. The engine's `*_VA` defines (top of `engine/flim_engine.c`) name the
+found" notes are the way back. The engine's `*_VA` defines (top of `engine/pulp_engine.c`) name the
 same addresses with one-line comments. The engine finds them by signature in whatever build runs
 (section 8); the VAs here are that table's fallback for 26.1.7.5654.
+
+Pulp was called flim until 26.12 (a fork of fckwader's flim). The notes below were renamed with it,
+dated ones too; "upstream flim" is fckwader's. Logs and settings from before then say flim (`FLIM_*`
+variables, `FlimTasks`, `%APPDATA%\flim\flim.ini`, which Pulp's first start copies).
 
 1. [Finding things](#1-finding-things)
 2. [Address map](#2-address-map)
@@ -65,8 +69,8 @@ Offsets that changed from FL 25.2.3.5171 are marked with the old value in bracke
 |---|---|---|---|
 | `SAVEPRESET_VA` | `0xf54570` | `SavePresetFile(file, mask, obj, flags)` -> 0: writes an `.fst`. Mask 32 channel, 48 effect slot, 64 mixer track | `SaveChanStateMenuClick` |
 | `LOADPRESET_VA` | `0xf54760` | `LoadPresetFile(file, mask, obj, flags)` -> 0: replaces the plugin. `<FL>\Data\System\(delete) effect.fst` empties a slot. **flags bit 0 = don't open the plugin's editor** (masks 32/48 open it otherwise, even for a state of the same plugin; section 5) | same |
-| `FLLOADS_VA` | `0x15e3908` | global -> int: `LoadPresetFile` loads running (`sub_F51FD0` `++` at `0xf520e1`, `--` at `0xf53f4b`). flim does nothing while it is > 0 | xrefs |
-| `SAVEPROJ_VA` | `0x11dbe10` | `SaveProjectTo(path, flags)` -> bool: FL's project writer (Save, Save as, autosave all end here; it calls `SavePresetFile(path, 0, 0, flags)`). Prologue `55 53 48 81 EC 98 00 00 00 48 8B EC`: flim's save detour moves those 12 bytes to a trampoline | callers `sub_11DC560`, `sub_11DCB80`... |
+| `FLLOADS_VA` | `0x15e3908` | global -> int: `LoadPresetFile` loads running (`sub_F51FD0` `++` at `0xf520e1`, `--` at `0xf53f4b`). Pulp does nothing while it is > 0 | xrefs |
+| `SAVEPROJ_VA` | `0x11dbe10` | `SaveProjectTo(path, flags)` -> bool: FL's project writer (Save, Save as, autosave all end here; it calls `SavePresetFile(path, 0, 0, flags)`). Prologue `55 53 48 81 EC 98 00 00 00 48 8B EC`: Pulp's save detour moves those 12 bytes to a trampoline | callers `sub_11DC560`, `sub_11DCB80`... |
 | open handler | `sub_11D14E0` | WM `0x566` to the main form: opens the file in the global UnicodeString at `0x16bcca8` (`.flp` or `.zip`; lParam > 0 re-posts with lParam - 1), wrapped in `BUSYBEGIN`/`BUSYEND`, via the project's `LoadFile(path, 1)` | `mov edx, 566h` |
 | `HASPLUGIN_VA` | `0x132f7c0` | `HasPlugin(obj)` | `plugins.isValid` |
 | `GETPLUGIN_VA` | `0x1331380` | `GetPlugin(obj, &intf)`: the interface is AddRef'd, release it with `INTFCLEAR_VA` `0x41a770` (Delphi `_IntfClear`) or the plugin can never be destroyed | `plugins.getPluginName` |
@@ -77,7 +81,7 @@ Offsets that changed from FL 25.2.3.5171 are marked with the old value in bracke
 | `CHANLIST_VA` | `0x15e2218` | global -> channel list: items `+8`, count `+0x10` | `channels.channelCount` (global) |
 | `CHANFILT_VA` | `0x15e0128` | same layout, the rack's current filter group | `channels.channelCount` (group) |
 | `ADDCHAN_VA` | `0x1004230` | `AddChannel(pos, select, group)` -> new channel: appended, then moved to `pos` (`sub_FFEEE0`) unless `pos` is -1. FL's Clone (`ChanCloneMenuClick` `0x11F5F20`) calls `AddChannel(source + 1, 0, 0)` and copies the source in (`sub_1005590(source, new, 0)`: its state saved and loaded like a preset) | tutorial `addChannel` |
-| `DELCHAN_VA` | `0x1004a60` | `DeleteChannel(index, 0, flags)`; flags 1\|2 = no dialog. flim detours it (prologue `55 57 56 53 48 81 EC 88 00 00 00 48 8B EC`, the same in 26.1.5): see "The channel list" in section 5 | tutorial `removeChannel` |
+| `DELCHAN_VA` | `0x1004a60` | `DeleteChannel(index, 0, flags)`; flags 1\|2 = no dialog. Pulp detours it (prologue `55 57 56 53 48 81 EC 88 00 00 00 48 8B EC`, the same in 26.1.5): see "The channel list" in section 5 | tutorial `removeChannel` |
 | `RESOLVER_VA` | `0x1005770` | `ResolveChannel(index, global, &obj)` | channel wrappers |
 | `MOVECHAN_VA` | `0x1042800` | `ReorderChannels(**MOVEOBJ 0x15e14a0, mode, **MOVEARG 0x15e3a60, flags)`: Alt+Up/Down and sorts; moves the selected channels | |
 | channel `+0x50` / `+0x78` | | name (UnicodeString) / color; vmt `+0x70` SetName, `+0x78` SetColor | `setChannelName/Color` |
@@ -170,10 +174,10 @@ other top nibble is invalid. FL's known-id check `sub_A9ED80` accepts 0..0x34, 0
 0xC0..0xFF, `0x100`, `0x40000100`, `0x80000100` and `0xC0000100..0xC0000102`. Every FL 2026 file starts
 with an escaped `0xC0000101` (a string such as `FL Studio 26.1.7.5654.5654`) right after the version
 events (199, 159), and has an escaped `0x100` (byte) before the project-time event 237. A walker that
-treats 172 as a plain dword event loses alignment there and misses everything after it. flim's
+treats 172 as a plain dword event loses alignment there and misses everything after it. Pulp's
 `flp_walk` (engine), `flp.py` and `live_test.py` handle it.
 
-Events flim uses: 196 sample path (UTF-16), 199 version, 201 / 203 plugin name, 212 new plugin, 213
+Events Pulp uses: 196 sample path (UTF-16), 199 version, 201 / 203 plugin name, 212 new plugin, 213
 plugin data (Image-Line TLV records, or a VST wrapper blob), 224 note channel, 233 playlist items, 236
 mixer track flags (`u32, flags, u32`, one per track in track order: 8 enabled, `0x1000` soloed), 237
 project time (creation date + work time as two doubles).
@@ -219,7 +223,7 @@ Track 0 is Master, 1..n-2 are inserts, n-1 is "Current".
   then refreshes. FL's Insert menu (`InsertMixerTrackMenuItemClick` = `sub_129C990`) calls
   `sub_12A46F0(selected track, n, 7)`; "Insert multiple" asks "Number of tracks to add" first.
 - **`sub_12A5280(int *idx, last, flags)` delete** (`MIXDEL_VA`). `idx` is a Delphi dynamic array of
-  ascending track numbers (it only reads `idx[0..last]`, but flim passes a real header: int padding,
+  ascending track numbers (it only reads `idx[0..last]`, but Pulp passes a real header: int padding,
   int refcount, int64 length). Flags: 2 delete (a send A -> D -> C through a deleted track D becomes
   A -> C, via `SetRoute`), 1 trim unused, 0x10 undo step, 4 unlink linked playlist instrument/audio
   tracks, 8 delete those tracks and their channels too. It resets the deleted tracks, permutes them to
@@ -240,7 +244,7 @@ Track 0 is Master, 1..n-2 are inserts, n-1 is "Current".
 
 ### Records move, so slot objects name tracks
 Insert, delete and move all go through `sub_12A4030`, which copies whole records, so each track
-keeps its 10 slot object pointers wherever it goes. flim uses **the lowest of them as the track's
+keeps its 10 slot object pointers wherever it goes. Pulp uses **the lowest of them as the track's
 identity** (`mix_tid`). Not slot 0's alone: an effect's Move up / down (`sub_1233B30(new slot, undo)`
 on the slot in `*0x15E2C38`, from `MoveUpMenuClick` `0x1233DE0` / `MoveDownMenuClick` `0x1235190` and
 the mouse wheel) swaps two slot objects inside the track under `SONGLOCK` and remaps automation
@@ -254,7 +258,7 @@ part, made the second the new Current, and moved everything back. So, comparing 
 (Master and Current never move), insert and delete each show up as exactly their new or missing
 identities.
 
-### How flim syncs it (engine "mixer track structure" section)
+### How Pulp syncs it (engine "mixer track structure" section)
 - `do_struct` (main thread, every 500 ms, and at once when the poll thread sees the layout change)
   diffs the identities against the last known list (`mix_diff`) and sends `{"kind":"mix.struct","n0",
   "n","del":[old numbers],"ins":[new numbers][,"perm":[...]]}`. `perm` is there when tracks moved:
@@ -270,7 +274,7 @@ identities.
 - Moves used to travel as per-track edits: names, sends, params and plugin states by number. The
   receiver applied each track's send row against its half-moved matrix, and FL's `SetRoute`
   (`0x12A33C0`) refuses a route that would close a loop (`0x127C640` walks the routes; it returns -1 and
-  writes nothing). flim ignored that and re-baselined, so a new insert feeding its left neighbour and
+  writes nothing). Pulp ignored that and re-baselined, so a new insert feeding its left neighbour and
   moved past it ended up routed nowhere on the others. A bus with ~20 senders swapped in one pass also
   went over `META_BULK` (24) and nothing was sent at all ("the routing of all the inserts got messed
   up"). `live_test.py mix_routes` covers both.
@@ -286,7 +290,7 @@ identities.
   track route" box is answered Yes (`g_mbAuto`), as the sender already chose.
 
 ### Solo
-FL solos by muting the other tracks, so flim used to send those mutes: a solo soloed for everyone.
+FL solos by muting the other tracks, so Pulp used to send those mutes: a solo soloed for everyone.
 - `sub_127C2A0(track, mode, flags)` is the entry (`mixer.soloTrack`'s callback `sub_D5F580`). Mode 0
   unsolo, 1 solo; 2 and 3 toggle (they decide from the current state, and add flag 4 when another
   track is soloed already). The Python default for flags is 2.
@@ -301,7 +305,7 @@ FL solos by muting the other tracks, so flim used to send those mutes: a solo so
 - Saved projects keep it: event 236 has `0x1000` on the soloed track and the solo's mutes in bit 8.
 - FL 26.1.5 has the same offsets (its `SetTrackEnabled` reads `+0x1b` and clears `+0x1a`).
 
-How flim keeps it local (engine `solo_*`, `mute_*`):
+How Pulp keeps it local (engine `solo_*`, `mute_*`):
 - While anything is soloed here, a track's synced mute is its `+0x1c`, so soloing changes nothing
   the others see.
 - A mute that arrives meanwhile is written to `+0x1c` and heard after the unsolo. `SetTrackEnabled`
@@ -346,7 +350,7 @@ How flim keeps it local (engine `solo_*`, `mute_*`):
   op. It isn't an edit (`op_changes_song`, the detailed log and the `PLAY` line leave it out); the servers relay
   it like any op (ponytail: they take it as editing, which keeps that person's locks fresh).
 - `sel_update` (with the arrows' timer) draws them on our piano roll / playlist when it shows the same pattern /
-  arrangement: one `FlimSel` window per person and editor over the grid (layered, colour key, click-through,
+  arrangement: one `PulpSel` window per person and editor over the grid (layered, colour key, click-through,
   owned by FL's main form), 2 px outlines in the arrow's colour, with the arrows' mapping (`ed_geom`: key k's row
   is `(topkey - k - 1) * keyh - vscroll`; a track's from `trk_rows`). An outline whose middle another window
   covers isn't drawn; the window is only moved / redrawn when the outlines change.
@@ -354,7 +358,7 @@ How flim keeps it local (engine `solo_*`, `mute_*`):
   edits go out for it). The drawing isn't checked by it: the test FLs run minimized.
 
 ### MIDI controller input
-flim counts a change as someone's edit only with input in the last 1.5 s (`input_recent`), so a knob turned on a
+Pulp counts a change as someone's edit only with input in the last 1.5 s (`input_recent`), so a knob turned on a
 MIDI controller looked like FL moving it by itself and never synced.
 - FL opens its MIDI inputs with winmm `midiInOpen(..., sub_BA2180, device, CALLBACK_FUNCTION)` (`sub_BA3010`); the
   callback gets `MIM_DATA` (963) with the short message in `dwParam1` and the device record as `dwInstance`, and
@@ -380,7 +384,7 @@ everyone (a tester, 2026-10-27).
   sends REC with the button's id (`+24`, `ch << 16 | 7`). The channel rack gives buttons their ids; on
   channels made by `ADDCH` from the probe it is 0, and their solo wrote channel 0's volume. `chan_solo` sets
   them as the rack would.
-- flim (engine `chsolo_*`): `chsolo_detour` takes the solo as on when the toggle leaves FL's shape, and
+- Pulp (engine `chsolo_*`): `chsolo_detour` takes the solo as on when the toggle leaves FL's shape, and
   `chsolo_poll` as off once the shape is gone (a click turning another channel on ends it too). Meanwhile a
   channel's synced on/off is its `+0x891` (0: one added since, its own) and someone else's change is written
   there. No channel change is read for `SOLO_HOLD_MS` after the solo changes (FL's loop), and after it ends
@@ -401,11 +405,11 @@ everyone (a tester, 2026-10-27).
 - So a peer's mute and unmute applied back to back (queued behind other work, or arriving together)
   left the track muted here, and the poll took that for a local edit: sent to everyone (undoing the
   unmute) when someone here was at the keyboard, otherwise this FL alone stayed muted.
-- Separately, a mute click back to the value flim had just applied counted as flim's own echo for
+- Separately, a mute click back to the value Pulp had just applied counted as Pulp's own echo for
   `ECHO_MS` (2 s, meant for plugins rounding a value) and was never sent: on/off values go back to
   the applied one all the time.
-- flim now: a peer's newer mute replaces one still queued for that track (`enqueue`); a mute that ends
-  up against flim's last apply within `MUTE_FADE_MS` (500 ms) gets the applied value once more (task
+- Pulp now: a peer's newer mute replaces one still queued for that track (`enqueue`); a mute that ends
+  up against Pulp's last apply within `MUTE_FADE_MS` (500 ms) gets the applied value once more (task
   mode 2, dropped if another value was applied since); after those 500 ms any mute change is a click.
 - Tests: `live_test.py mute_fast` (B's main thread held in `Sleep` while A mutes and unmutes; B's
   `+0x18` cleared right after an unmute lands, as a fade would; B's own clicks right after).
@@ -423,7 +427,7 @@ each person's own view:
   `[u32 id][u64 len][data]` records. Record 2's bytes 1..8 are the editor size (two int32: 567x805
   while open, 160x25 after closing). Everything from the `XTSV` marker on is the plugin's own state.
 
-flim's `state_hash` ignores those bytes (opening, moving or resizing an editor is not an edit), and
+Pulp's `state_hash` ignores those bytes (opening, moving or resizing an editor is not an edit), and
 `do_load` copies our own window bytes into a received state before loading it (someone else's load
 never opens, closes, moves or resizes our windows). Before this, opening an editor sent the whole state
 and took the plugin lock.
@@ -464,7 +468,7 @@ happens while the plugin is half replaced. If a visible editor paints it (a Samp
 `sub_69B640` reads `*(sample+0x44)` = -1), FL raises, shows its error dialog (`sub_86A870`
 `HandleException` -> `sub_11F1290` -> `sub_9636A0`), and the dialog's message loop repaints and faults
 again. **`sub_1187300` skips all of this while the int at main form `+0x353C` is above 0.** FL's own long
-operations bump it (`sub_12A4C30`, `sub_1190A90`: `++` before, `--` after), and flim does the same around
+operations bump it (`sub_12A4C30`, `sub_1190A90`: `++` before, `--` after), and Pulp does the same around
 its `LoadPresetFile` calls (`progress_quiet`, main form = `**MAINOBJ_VA`).
 
 **A plugin this FL doesn't have.** `LoadPresetFile` with a state of an uninstalled VST (tested with
@@ -477,22 +481,22 @@ The text comes from FL's plugin-error reporter `sub_12B88D0(name, type, code)`: 
 found or opened, 40 not supported, 70 unknown problem, 'I' DirectX plugin not found, and others. It
 shows `"Warning|" + text` through the message box `sub_9635B0` (`MSGBOX_VA`) unless the byte at
 `0x15E2310` is set, which collects names into FL's missing-plugins list instead; project loads use
-that and show one summary at the end. flim's detour of `MSGBOX_VA` lets such a warning through the
-first time per plugin name while flim is loading a state (`g_flimLoad`), then answers it OK and logs a
-`PLUGIN ...` line to flim's window. The load continues either way.
+that and show one summary at the end. Pulp's detour of `MSGBOX_VA` lets such a warning through the
+first time per plugin name while Pulp is loading a state (`g_pulpLoad`), then answers it OK and logs a
+`PLUGIN ...` line to Pulp's window. The load continues either way.
 
 **How many params a plugin has.** The plugin holder (channel object or effect slot object) has FL's
 param count at `+0x68` (`PLUG_NPARAMS`); `plugins.getParamCount` (`0xd7f330`) returns just that.
 - Native plugins report their real count (Fruity Limiter 36, Soundgoodizer 6...).
 - FL's VST wrapper always reports **4240**: 4096 VST param slots, then the wrapper's MIDI CC params
   ("MIDI CC #104" at 4200).
-- `ProcessRECEvent` reads every unused VST slot as 0. So flim used to watch 4096 params per VST and,
+- `ProcessRECEvent` reads every unused VST slot as 0. So Pulp used to watch 4096 params per VST and,
   on a project with a dozen VSTs, filled its whole 65,536-slot table. Plugins added later then got no
   slots, and their knobs never synced.
 - The unused slots have **empty names**. `plugins.getParamName` (`0xd7f490`) gets a name like this:
   `GetPlugin(holder, &intf)`, `fp = intf->vmt[0x20](intf)` (the plugin's FL SDK `TFruityPlug`), then
   `fp->vmt[0x20](fp, 0, index, 0, char name[4096])` (`TFruityPlug::GetName`, section 0 = param).
-- So flim counts each plugin's params up to the last named one: Serum 2 541, OTT 20. This happens on
+- So Pulp counts each plugin's params up to the last named one: Serum 2 541, OTT 20. This happens on
   FL's main thread, since GetName goes into the plugin: `plug_param_count`, task `T_PCOUNT`, once per
   plugin instance.
 
@@ -505,17 +509,17 @@ param count at `+0x68` (`PLUG_NPARAMS`); `plugins.getParamCount` (`0xd7f330`) re
 `+17552`, flags at `+17560`), after a plugin is (re)created for mask 32 or 48 it calls
 `obj->vmt[0xE0](obj, 1)` unless `flags & 1` or the global `dword_16BAC70 > 0`. That happens even for
 a state of the same plugin. Project loads (mask 0) instead reopen the editors whose plugin record has
-the open bit (event 212 `+16`). flim passes flags 1; its window guard stays as a backstop.
+the open bit (event 212 `+16`). Pulp passes flags 1; its window guard stays as a backstop.
 FL's browser drop into a channel (`sub_FEDD90`) sets the byte `*off_15E2308` around its load: the loader
-then keeps the channel's mixer target (FLP_TargetFXTrack). Not needed by flim.
+then keeps the channel's mixer target (FLP_TargetFXTrack). Not needed by Pulp.
 
 **Zipped projects.** Opening a `.zip` extracts it to `%TEMP%\Image-Line\<pid>-{guid}\Zip\`; the project's
 sample paths then point there (the project name is the `.zip`'s path) and FL deletes the folder later,
-so the samples are gone after a crash or restart. flim's leader copies them into the song folder,
+so the samples are gone after a crash or restart. Pulp's leader copies them into the song folder,
 rewrites the paths and reopens the project from there (`temp_project_rescue`).
 
 **Files plugins load (soundfonts, wavetables, samples).** Besides FL's sample paths (event 196) and
-Image-Line TLV records, flim looks for file paths anywhere in plugin data (event 213), because each
+Image-Line TLV records, Pulp looks for file paths anywhere in plugin data (event 213), because each
 plugin stores them its own way:
 - SF2 Player keeps its soundfont as a Delphi short string: a length byte, the path with no end mark,
   then `0xFF` filler. Factory soundfonts are `%FLStudioFactoryData%\...`. The old scan read the
@@ -543,27 +547,27 @@ plugin's private format breaks when the plugin changes it. The shared folder (be
 plugin without reading its state. Raw scanning may still pick up a scrap of a path from compressed
 bytes; it names no file, so it is never hashed or sent.
 
-**Shared folder** (engine section "shared folder"; `flimcfg_shared_dir`). One folder with the same path
-on every PC, `CSIDL_COMMON_DOCUMENTS\flim\Shared` = `C:\Users\Public\Documents\flim\Shared` (the same
+**Shared folder** (engine section "shared folder"; `pulpcfg_shared_dir`). One folder with the same path
+on every PC, `CSIDL_COMMON_DOCUMENTS\Pulp\Shared` = `C:\Users\Public\Documents\Pulp\Shared` (the same
 physical path in every Windows language; OneDrive doesn't move Public folders; Wine maps it too; any
 local user can write there). A plugin's saved path into it is right everywhere, so nothing is rewritten:
 `samples_resolve` maps such a path to itself (`map_set(p, NULL)`) and the folder brings the file.
 Senders still list those files as samples: someone whose Windows isn't on C: has another shared path,
-which then travels like any sample. `FLIM_SHARED_DIR` moves the folder (tests: two FLs on one PC).
+which then travels like any sample. `PULP_SHARED_DIR` moves the folder (tests: two FLs on one PC).
 - Sync by version, not by file time (a copy keeps its old time, clocks differ). Per file: its content
   hash, its version, the highest version anyone sent, deleted here, made here. A change here gets
   max(version, highest seen) + 1; a higher version replaces ours; the same version with other content
   (two changes at once) goes to the higher hash. A version that only this PC had is first hard-linked
   (else copied) to `<root>\..\Shared backups\<time>\<path>`; no backup, no replace. A file deleted here
   is a tombstone: only a newer version brings it back (deletes don't sync). The table is
-  `%APPDATA%\flim\shared-<hash of the root>.tsv`, so restarts know versions and deletions.
+  `%APPDATA%\Pulp\shared-<hash of the root>.tsv`, so restarts know versions and deletions.
 - Ops: `shared.files` with `full` 0 (what changed, after `/blobs/missing` + uploads), 1 (everything,
   on our welcome; announced only) or 2 (everyone's answer to a 1). A download that finds no blob asks
   its sender after 5 s: `shared.need` (`h`, `to`), at most every 30 s; the sender checks the store
   first. Dispatched before `hold_if_loading` (nothing of the song in them). Paths are base64 UTF-16.
 - `shThread` owns the table: scans every 2 s (a changed file is hashed only once two scans agree on its
   size and time and a read-only open succeeds: nobody is writing it), decides, puts files in place.
-  `shDlThread` only downloads verified `~flim-<hash>.part` files next to the target. A file with the
+  `shDlThread` only downloads verified `~pulp-<hash>.part` files next to the target. A file with the
   same content elsewhere in the folder is copied instead of downloaded. Finished files go on
   `g_reload` in batches (`SH_RELOAD_MS`), so plugins naming them reload once per batch.
 - Limits: 10000 files, paths up to 200 characters, files up to `SAMPLE_MAX_BYTES`; links (junctions)
@@ -586,12 +590,12 @@ compressed sample of unknown length still waits for its download. Each FL resamp
 FLs: 48 and 44.1 kHz), so frame counts differ between FLs and lengths don't. Test: `live_test.py sample_compressed`
 (with `-NoLocalB`): a placeholder for each of the three, then the real sound; the engine before waited for each.
 
-**Sample plugins and placeholders (Slicer 2).** Loaded with flim's silent 8 kHz placeholder, Fruity
-Slicer 2 fits its slices to that; its own save afterwards has lost them. So after the download flim
+**Sample plugins and placeholders (Slicer 2).** Loaded with Pulp's silent 8 kHz placeholder, Fruity
+Slicer 2 fits its slices to that; its own save afterwards has lost them. So after the download Pulp
 reloads the state it *received* (`phload_*`), not the plugin's save of itself.
 
 **Someone else's edits are not ours to send back (the Fruity Delay 3 lock).** Applying another
-person's param changes moves the plugin's saved state. flim's state checks (the sweep, one unit every
+person's param changes moves the plugin's saved state. Pulp's state checks (the sweep, one unit every
 `SWEEP_MS` while someone uses this FL, and the check after working in a plugin window) compared it
 with the baseline from before and took the difference for a local change. A tester busy elsewhere in
 FL then sent the whole state back under the plugin lock, and the editor's next moves snapped back;
@@ -624,7 +628,7 @@ samples come by content (hash) like any other.
 **Only a plugin someone worked in here goes out (the drift ping-pong).** Some plugins never save the
 same bytes twice: Kilohearts' (kHs Gate, kHs Compactor) state is a zip whose entries carry the save
 time (DOS time and date, 2 s steps: local header `+10`, central directory `+12`), and automation moves
-others. flim's state checks (the sweep, the check after working in a plugin window, the one after a
+others. Pulp's state checks (the sweep, the check after working in a plugin window, the one after a
 preset-sized burst) used to send any difference if there had been input anywhere in FL since the
 unit's baseline. Two people busy elsewhere, or `live_test.py`'s fake user, then sent such a plugin back
 and forth on every sweep pass (about every 16 s), and each apply reloads it: an audio glitch each time.
@@ -659,7 +663,7 @@ Now:
   session 2026-10-23). Now `do_clipsnap` counts each channel whose clip records changed here as worked
   in (`unit_worked`, as `do_plugfocus` does), so its state is checked and goes out if it differs.
   (Pattern clips have no channel and are skipped.) With the channels apart, each FL recomputed a stretched
-  clip from its own channel after the other's clips were applied, and flim sent that back as an edit: the
+  clip from its own channel after the other's clips were applied, and Pulp sent that back as an edit: the
   two ping-ponged one track's clips every few hundred ms with nobody touching them. Clip changes now need
   local input like params (`scan_clips`: `input_recent` while the change came in); one FL makes by itself
   is taken as the agreed state (`do_clipsnap` mode 1, "taken as known, not sent").
@@ -678,21 +682,21 @@ Now:
   reloads before (lock reverts; the rest arrived in the same 2 s and matched), none now. Test:
   `live_test.py drift`.
 
-**Reading plugin params during a load deadlocks.** With flim's poll thread calling `ProcessRECEvent`
+**Reading plugin params during a load deadlocks.** With Pulp's poll thread calling `ProcessRECEvent`
 (get) on Fruity Slicer 2's params while the main thread was inside `LoadPresetFile` on it, the *next*
 load of Slicer 2 hung for good: main thread in `sub_F46490` (`0xf4c58f`) -> Slicer 2 -> its
-`engine_x64.dll` waiting, no other thread in its code (plain FL, and flim without a session, never hung).
+`engine_x64.dll` waiting, no other thread in its code (plain FL, and Pulp without a session, never hung).
 The poll thread now skips while `FLLOADS_VA` > 0 or a project load runs.
 - FL lowers that count only on the loader's normal way out (`sub_F51FD0`: `++` at `0xf520e1`, `--` at
   `0xf53f4b`), and not every way out passes the decrement. Seen live: `LoadPresetFile` given a `.wav`
-  (probe call, mask 32, a channel) left it raised, one per call, and flim then held everything on that FL
+  (probe call, mask 32, a channel) left it raised, one per call, and Pulp then held everything on that FL
   ("FL is loading something") for good. FL's browser drop onto a channel (`sub_FEDD90`) calls
   `LoadPresetFile(file, 32, channel, flags)` with the dropped file first (`0xfedf99`), so a sample drop may
-  hit the same exit; not reproduced with a real drag. `loadpreset_call` (around flim's own calls and inside
+  hit the same exit; not reproduced with a real drag. `loadpreset_call` (around Pulp's own calls and inside
   `loadpreset_detour`) puts back whatever a call leaves above where it started: the call is synchronous, so
   that is a leak. `live_test.py sample_drop` checks the count after loading another sample into a Sampler.
 
-**The channel list.** flim knows channels only by their object's address: a channel has no ID (the
+**The channel list.** Pulp knows channels only by their object's address: a channel has no ID (the
 only per-channel counter-like field is its index at `+0x794`). It used to sync only channels added at
 the end, plus pure reorders. A Clone puts the copy right after its source, undo puts deleted channels
 back where they were, and a drop lands where it is dropped. Such an insert was logged as "changed in an
@@ -733,9 +737,9 @@ wrong channels (a tester's session lost a channel's plugin that way). How it wor
   Clone) and `chan_race` (both insert at the same moment). The old engine failed all but the first.
 
 ### Edits made in the same moment as a structure change
-Everything flim compares is keyed by number: a value by REC id, a name / color / route by track or channel
+Everything Pulp compares is keyed by number: a value by REC id, a name / color / route by track or channel
 number, notes by their channel field, clips by the channel they play. A structure change renumbers it
-all, so flim used to re-take every baseline from FL afterwards (and re-read every value while one was
+all, so Pulp used to re-take every baseline from FL afterwards (and re-read every value while one was
 pending). Any edit made in that moment was taken for known and never went out: a burst of everyday edits
 from one person left the other FL with different names, mutes, routes, volumes, effects, notes and clips
 (`live_test.py stress`: 2 of 18 checks matched). Now the main thread carries the baselines through the
@@ -770,7 +774,7 @@ the structure op:
   - a new channel's / track's values aren't watched until `rescan` adds them (`RESCAN_MS`), and `rescan`
     takes what they are then as their start: an edit made on a just-inserted track was never sent.
     `chan_rebase` / `mix_rebaseline` now ask for a rescan on the next tick (`g_rescanNow`).
-    That rescan runs on the poll thread, which skips it while the main thread is in a flim task, so in a
+    That rescan runs on the poll thread, which skips it while the main thread is in a Pulp task, so in a
     busy session the gap stayed (`stress`, both: a volume set on a just-inserted track never went out).
     Now `chan_rebase` / `mix_rebaseline` watch a new channel's / track's values themselves, on the main
     thread, from FL's defaults (`watch_channel`, `watch_track`; `add_slot` re-checks under its lock).
@@ -823,7 +827,7 @@ made before a structure change reached them still names channels / tracks by the
   automation channel's link names a mixer track by number. Only the FL receiving the channel can tell
   (the mixer op crosses nothing on the other side), so it re-syncs, and if it is the leader, it sends
   everyone its project.
-- A change made in this FL counts only once flim sends it (`do_struct`, a poll tick or more after FL
+- A change made in this FL counts only once Pulp sends it (`do_struct`, a poll tick or more after FL
   did it). Channel ops from peers are applied through the known list (`g_chKnown`), so a local channel
   change not yet sent doesn't matter to them. Mixer ops and edits name FL's current tracks, though.
   A peer's op that names mixer tracks (`names_mix_tracks`) is therefore preceded by any track change
@@ -863,7 +867,7 @@ made before a structure change reached them still names channels / tracks by the
   (the leader's song for everyone), since the FLs did different things. Seen in the full suite: FL skipped
   a peer's move here (`sub_12D8D70` on the target) that the sender's FL had made.
 - Members start at -1 (unknown) and take the counts from the leader's `project.load` when it runs
-  (`T_PROJLOAD`, in queue order). Without counts (an older flim on either side) all of this is skipped
+  (`T_PROJLOAD`, in queue order). Without counts (an older Pulp on either side) all of this is skipped
   and things work as before.
 - Locks name units by number too: `plug:ch:<i>`, `plug:fx:<t>:<s>`, `pat:<p>:<ch>`. Kept across a
   renumbering, a lock held for one channel then sat on whichever channel moved into that number. Found
@@ -887,7 +891,7 @@ made before a structure change reached them still names channels / tracks by the
   - `client/dev/harness/t_groups.c`: moving and dropping edits; a crossing skipped, ops of other kinds
     not; the pattern op maps; notes, clips and pattern names through a pattern insert.
   - `live_test.py stress_both`: A and B on a thread each, at the same moment (channels, mixer
-    tracks, pattern insert / clone, notes, names, volumes, mutes); `FLIM_STRESS_SEED` sets the seed.
+    tracks, pattern insert / clone, notes, names, volumes, mutes); `PULP_STRESS_SEED` sets the seed.
 
   Before these changes, seeds 11–15 all ended with volumes, names, mutes and routes on different
   tracks, found only by the safety net or not at all. After them, seeds 11–15 converged, and crossings
@@ -895,7 +899,7 @@ made before a structure change reached them still names channels / tracks by the
   `stress_both` compares notes as sets.
 - **A channel's mixer target is a param whose value is a track number.** FL's
   `channels.setTargetFxTrack` (Python API `sub_D5BF70`, its work in `sub_D5BE90`) writes REC id
-  `channel base + 8` (`CH_TARGET_SUB`), one of the channel params flim syncs. A channel's saved state
+  `channel base + 8` (`CH_TARGET_SUB`), one of the channel params Pulp syncs. A channel's saved state
   carries it too: FL's loader sets the target from the state. A mixer track move renumbers the target in
   every FL, and a quick burst of moves (Shift + mouse wheel over an insert, or the keyboard shortcut) left
   numbers from one FL's numbering landing in the other's after it had moved again: the channel was routed
@@ -982,7 +986,7 @@ made before a structure change reached them still names channels / tracks by the
   the notes and markers. Its last step, `sub_E4B5F0(playlist, p, old, new)`, resizes the pattern's
   playlist clips whose length was the old one; `flag` only redraws the editors when `p` is the current
   pattern. FL runs it after its own note edits (`PatternLengthChanged` passes 1), but not after notes
-  added through the array's vmt, which is what flim's apply does. The receiver's cache stayed stale and
+  added through the array's vmt, which is what Pulp's apply does. The receiver's cache stayed stale and
   later cut the writer's longer clips back: the two fought over them (`LOCK clips:... local change
   reverted`). `notes_apply` now ends with it (`pat_len_recalc`). Test: `live_test.py
   pattern_length_notes` (2 checks; the length check failed on the old engine). `stress`'s note op now
@@ -1005,7 +1009,7 @@ FL functions (signatures `SETARR`, `INSARR`, `ADDARR`, `DELARR`, `USTRASG` in `f
 - An arrangement's name is a UnicodeString at `+8` (`USTRASG` = Delphi's `_UStrAsg`, `0x4133f0`). The menu
   handler is around `sub_102A350` (New / Clone: insert or add, then select it).
 
-How flim keeps them in step:
+How Pulp keeps them in step:
 - **Each person's view is their own.** A project file carries the leader's current arrangement and pattern, so
   every re-sync moved a member onto them (and the playlist's clip source and its tool buttons with it).
   `do_projload` remembers the arrangement and pattern by number (`view_save`) and `do_projdone` puts them back
@@ -1034,7 +1038,7 @@ How flim keeps them in step:
   edited clip's track now.
 - FL renumbers clip ids on add (`+0x20`), so clip records with another FL's ids are safe to add.
 - **A clip naming a channel FL doesn't have crashes FL** when the playlist draws it (access violation at
-  `sub_DE466A`-ish, offset `0x9E466A`, reading `+0x160` of a null channel; flim's own refresh right after the apply
+  `sub_DE466A`-ish, offset `0x9E466A`, reading `+0x160` of a null channel; Pulp's own refresh right after the apply
   faults first: "CLIPS refresh faulted"). Twice in a tester's session (2026-10-27), each time an audio clip dropped
   in with its new channel: its chan.add was still being made ready here (the sample) when its clips.set came,
   and the channel arrived 0.06-0.14 s after. `do_clips` now holds clips that name a channel past the list
@@ -1060,7 +1064,7 @@ ended with an "empty shell").
 - A member that really deletes most channels at once gets them back from the leader that way: the price of
   never emptying everyone's song.
 - `live_test` `mass_delete` deletes 6 of 7 channels on B inside one main-thread call (`call_many`: a few
-  instructions written into B, so flim's scans only see the end, as with FL's own reset); one probe call per
+  instructions written into B, so Pulp's scans only see the end, as with FL's own reset); one probe call per
   channel let the scans see them in twos and threes, as ordinary deletes.
 - A load of the *leader's* project cancelled half-way settled with that one channel ("settled ... (1
   channels)") and the ops held during the load were replayed onto it. `do_projload` now counts the file's
@@ -1104,13 +1108,13 @@ on two checks in a row, it loads the leader's project (`resync`), at most once p
   at once. `NOTES_BULK` (8 patterns = a project load) used to re-baseline them all, and a note edited in
   the same scan was never sent (3 of 3 lost with a delete and a note at once, HEAD included; `stress`
   phase "A alone" notes whenever `chan_race` ended in a real race, which changes the seeded op sequence).
-  Now nothing settles while FL's channel list differs from flim's (`chan_list_changed`, as for clips),
+  Now nothing settles while FL's channel list differs from Pulp's (`chan_list_changed`, as for clips),
   a pattern that equals its renumbered base as sets (`pat_matches_base`: `group_diff` against
   `unit_base`) only changed number and is taken as known, and only the rest count toward `NOTES_BULK`.
   `do_notesnap` waits too if a structure change is pending: a check queued just before one would send
   renumbered notes ahead of the chan op.
 - `main_busy` holds plugin-touching tasks while a mouse button is down only when FL is the foreground
-  app: the global button state held flim's queue for as long as someone dragged anything in any program.
+  app: the global button state held Pulp's queue for as long as someone dragged anything in any program.
 
 ### Automation clips and controller links
 An automation clip is an ordinary channel (type 5, points in event 234). What it drives is a **link**,
@@ -1132,9 +1136,9 @@ target REC id, `+0x14` flags (8 internal, 4 MIDI, 2 smoothing), `+0x18` smoothin
   `LINKDEL` `sub_F832B0(lo, hi)` deletes those whose source is in `[lo, hi]` (under `SONGLOCK`).
   Channel and mixer structure changes renumber both ends (`sub_12CB6C0`), freeing a plugin deletes the
   links into its params (`sub_12BA900` -> `sub_12CA340`), a channel changing type deletes its own.
-- **How flim syncs them** (engine section "automation links"): `unit_save` appends the unit's own
+- **How Pulp syncs them** (engine section "automation links"): `unit_save` appends the unit's own
   links to its state as 227 (+230), so they travel with the clip (chan.add, plug.state, plug.full)
-  but in a field of their own (`"lk"`): an older flim, loading them into its list with every state,
+  but in a field of their own (`"lk"`): an older Pulp, loading them into its list with every state,
   would pile up copies. A load of a state with links first drops the unit's (`LINKDEL`), rebases
   their source to the unit it loads into, and sorts the list after (`links_sort`, under `SONGLOCK`).
   The poll thread hashes the list per source every 250 ms (`links_scan`): a change made here counts
@@ -1157,9 +1161,9 @@ target REC id, `+0x14` flags (8 internal, 4 MIDI, 2 smoothing), `+0x18` smoothin
 
 ## 6. Threads and locks
 
-- Call FL only from its main thread. flim runs that work from a **message-only window's WndProc**
-  (`FlimTasks`), and the probe does the same. That window also takes flim.exe's commands
-  (`WM_COPYDATA`) and runs the arrows' timer; flim draws nothing else into FL's UI. **Never destroy a plugin inside a `WH_GETMESSAGE`
+- Call FL only from its main thread. Pulp runs that work from a **message-only window's WndProc**
+  (`PulpTasks`), and the probe does the same. That window also takes pulp.exe's commands
+  (`WM_COPYDATA`) and runs the arrows' timer; Pulp draws nothing else into FL's UI. **Never destroy a plugin inside a `WH_GETMESSAGE`
   hook:** with a GPU-drawn editor (Xfer OTT, ...) FL later dies in unloaded `dxgi.dll` (event log:
   faulting module `dxgi.dll_unloaded`, offset `0x52b9`) because a DXGI hook is left dangling in the
   hook chain. That isn't the only way: a dump from 2026-12-08 (26.11.06, a member reloading the leader's
@@ -1175,26 +1179,26 @@ target REC id, `+0x14` flags (8 internal, 4 MIDI, 2 smoothing), `+0x18` smoothin
   wait `vmt+24` -> `sub_1276CE0`) while holding it. A tester's hang (Task Manager dump): the main thread in
   `LoadPresetFile` (`sub_F46490` -> channel reset `sub_FFE2D0`/`sub_FE90D0`) waiting for it, the render
   thread holding it and waiting for its jobs, the jobs stuck inside plugins (Fruity Phaser via
-  Distructor's `module_x64.dll`, SDRR2). The load had been started by flim. `NOTELOCK` (`0x15e2008`
-  -> `0x16b6b20`) guards notes. flim takes them only around its own edits of those.
+  Distructor's `module_x64.dll`, SDRR2). The load had been started by Pulp. `NOTELOCK` (`0x15e2008`
+  -> `0x16b6b20`) guards notes. Pulp takes them only around its own edits of those.
 - **Lock order: `SONGLOCK`, then `NOTELOCK`.** The audio thread takes them in that order
   (`sub_D0C220` takes the note lock first thing, inside the render's song lock), and so does FL's
   `sub_11E7470`, which `NoteArray(p, 1)` calls when it makes a pattern's note array while FL plays.
-  flim's `notes_apply` used to call `NoteArray(p, 1)` holding the note lock: the first notes of a
+  Pulp's `notes_apply` used to call `NoteArray(p, 1)` holding the note lock: the first notes of a
   pattern someone else wrote, arriving while this FL played, deadlocked it (hang report 2026-10-21
   175345: main thread in `notes_apply` -> `NoteArray` -> `sub_11E7470` waiting for the song lock,
   render thread holding it and waiting for the note lock). Now the array is made before the note
   lock is taken. `live_test.py notes_playing` writes notes into 20 new patterns while B plays: the old
   engine froze B at the sixth.
 - Never replace or delete a plugin while that plugin's code is on the main thread's stack (its menu,
-  knob drag or dialog runs a message loop that can dispatch flim's task window): the call returns into
-  freed code, FL's "Execution of address ..." crash. flim's queue holds such tasks back (`main_busy`:
-  stack walk with `RtlCaptureStackBackTrace`, anything not FL / Windows / flim; also while a mouse
+  knob drag or dialog runs a message loop that can dispatch Pulp's task window): the call returns into
+  freed code, FL's "Execution of address ..." crash. Pulp's queue holds such tasks back (`main_busy`:
+  stack walk with `RtlCaptureStackBackTrace`, anything not FL / Windows / Pulp; also while a mouse
   button is down).
 - A task still queued can be replaced in place (a newer state for the same unit, a peer's newer mute),
   so the main thread copies a task out of the queue as it takes it, under the queue lock. It used to
   copy it before its busy checks: a state replaced meanwhile was freed under it and the newer one lost.
-- Two testers' "crashes" (2026-10-21) were hangs: FL's main thread stayed inside one of flim's tasks
+- Two testers' "crashes" (2026-10-21) were hangs: FL's main thread stayed inside one of Pulp's tasks
   (`BEAT ... inHook=1 hookCalls=0`, the queue growing), and Windows closed FL when they chose "Close
   the program" (exit code `0xCFFFFFFF`). The likely calls are a state save (`SavePresetFile` ->
   getChunk) or load during playback. Since then: tasks that save or replace plugins wait while a
@@ -1202,18 +1206,18 @@ target REC id, `+0x14` flags (8 internal, 4 MIDI, 2 smoothing), `+0x18` smoothin
   the poll thread doesn't read plugin params or rescan while the main thread is in a task (`g_inHook`);
   a task running over 5 s is logged with FL's main-thread stack (`main_stuck`: suspend, unwind with
   `RtlVirtualUnwind`, resume, then name the modules: `STUCK main thread: ntdll.dll+... Serum2.vst3+...`).
-  flim.exe makes the hang dump after 8 s (was 20) and puts it into the report when FL is closed while
+  pulp.exe makes the hang dump after 8 s (was 20) and puts it into the report when FL is closed while
   hung ("FL not responding <time>.zip").
 - Reading a dump without a debugger: the `minidump` Python package (`pip install minidump`) gives
   threads, contexts, modules and memory; scan the stack from `Rsp` for values inside modules (the
   scratchpad scripts did that). A `CRITICAL_SECTION`'s `OwningThread` names the thread that holds it.
-- The poll thread reads FL memory unlocked under SEH. Reads can tear, so flim discards ticks during
+- The poll thread reads FL memory unlocked under SEH. Reads can tear, so Pulp discards ticks during
   which indices moved (channels: `g_structGen`; mixer: count + identity hash).
 
 ## 7. Checking things live
 
 - `client\restart_test.ps1 -Minimized -NoLocalB` starts leader "A" and member "B" (needs a server on
-  `localhost:8080`: flim.exe -> Start hosting, or `server/`).
+  `localhost:8080`: pulp.exe -> Start hosting, or `server/`).
 - `mk.py` has the FL 2026 helpers: pids from the log, probe, layout constants, mixer
   (`mix_ids`, `mix_insert`, `mix_delete`, `mix_move`), channels, patterns, notes, clips, markers,
   pattern ops.
@@ -1225,11 +1229,11 @@ target REC id, `+0x14` flags (8 internal, 4 MIDI, 2 smoothing), `+0x18` smoothin
   staying local, the shared folder, notes into new patterns while the other FL plays, automation
   clips and their links, an effect moved inside its track, a drifting plugin staying put, another sample loaded into a Sampler, a pattern made longer by someone else's notes, and a soloed song (123 checks, 18 of them the quick-change stress test; the last
   test opens a song). Run it after every port.
-- The engine writes `%TEMP%\flim_crash_<pid>.dmp` on the first jump into unloaded code (on by default,
-  `FLIM_CRASHDUMP=0` turns it off); flim.exe puts it into the crash report, and saves a hang report
+- The engine writes `%TEMP%\pulp_crash_<pid>.dmp` on the first jump into unloaded code (on by default,
+  `PULP_CRASHDUMP=0` turns it off); pulp.exe puts it into the crash report, and saves a hang report
   (a small dump of FL) after 8 s without an answer (`hang_watch`; `IsHungAppWindow` doesn't notice a
   stuck FL, a 3 s `SendMessageTimeout` does). `cdbX64 -z <dmp> -c ".ecxr; dps @rsp L90; q"` shows who called.
-- flim only syncs changes made while someone uses FL (input in the last 1.5 s). The probe makes no
+- Pulp only syncs changes made while someone uses FL (input in the last 1.5 s). The probe makes no
   input, so `live_test.py` runs a background thread that posts F24 key-ups to both FLs.
 
 ## 8. Signatures
@@ -1244,7 +1248,7 @@ that only moves code needs no re-port.
   everywhere.
 - The sanity checks passed and the detours installed.
 - A live session with A on 26.1.7 and B on 26.1.5 (`flrun.py`, `mk.py` with per-build addresses)
-  passed `live_test.py` 39/39, once flim handled the "made with a newer FL" question and FL's version
+  passed `live_test.py` 39/39, once Pulp handled the "made with a newer FL" question and FL's version
   stamps (section 9).
 
 **The table.** `engine/fl_addrs.h` has one row per address:
@@ -1257,28 +1261,28 @@ that only moves code needs no re-port.
 - `off >= 0`: an instruction that addresses a global rip-relative (`mov rax, [rip+X]`, `lea`):
   address = match + `nx` + the rel32 at match + `off`. 25 rows: the globals, plus the marker RTTI
   slot.
-- `va` is the address in FL `FLIM_FL_BUILD` (`common/flim_config.h`), image base `0x400000`.
+- `va` is the address in FL `PULP_FL_BUILD` (`common/pulp_config.h`), image base `0x400000`.
 
 **At start** (`fl_addrs_resolve`, engine section "FL addresses"), before anything else touches FL:
 - Each pattern is looked up in `.text`: `memchr` on its first concrete byte, then a compare. All 75
   take about 0.3 s.
 - The FL build is the file version of the loaded `FLEngine_x64.dll`.
-- Outcomes, all logged to `%TEMP%\flim_engine.log`:
+- Outcomes, all logged to `%TEMP%\pulp_engine.log`:
   - **All found once:** the engine uses the scanned addresses. Log: "FL addresses: FL 26.1.7.5654,
     all 75 signatures found once in 343 ms, using them (equal to this build's table)".
-  - **Found, but different from the table on FLIM_FL_BUILD itself:** each difference is logged and
+  - **Found, but different from the table on PULP_FL_BUILD itself:** each difference is logged and
     the table is used.
   - **Any not found, found twice, or decoding outside the image:** the failing names are logged
-    ("1 of 75 signatures failed: REC (not found)"). On FLIM_FL_BUILD the table's VAs are used.
+    ("1 of 75 signatures failed: REC (not found)"). On PULP_FL_BUILD the table's VAs are used.
     On any other build, sync is off.
 - **Sync off** (`sync_off_idle`) means FL is left alone: no hooks, no polling, no detours. Only the
-  engine's task window runs, on the engine thread, so flim.exe still gets the reason. Its status
-  says "Sync is off: flim doesn't know this FL Studio (version) yet", an alert lists the missing
+  engine's task window runs, on the engine thread, so pulp.exe still gets the reason. Its status
+  says "Sync is off: Pulp doesn't know this FL Studio (version) yet", an alert lists the missing
   names, and Connect is refused.
-- flim.exe no longer asks "start anyway?" for another build.
+- pulp.exe no longer asks "start anyway?" for another build.
 
 **Sanity checks** (`fl_sanity`, once FL has settled, before the vmt hooks and detours). These cover
-what a signature can't find. A failure turns sync off on another build; on FLIM_FL_BUILD it is only
+what a signature can't find. A failure turns sync off on another build; on PULP_FL_BUILD it is only
 logged.
 - Mixer: track count 3..502; each record's `+0x28` == its index (`MIX_STRIDE`, `MIXARR`, `MIXCNT`);
   `MIX_NAME` holds a UnicodeString.
@@ -1309,7 +1313,7 @@ logged.
 1. In `client/dev/`, run `python flsigs.py --rebase` (system Python, `flre.py`'s capstone;
    `FLRE_DLL=<path>` selects a DLL other than the installed one). Every row whose pattern still
    matches once gets its new VA. The rest are listed, the same names the engine log gives.
-2. Find those by hand as in section 1, put their VAs into `fl_addrs.h`, and set `FLIM_FL_BUILD` to
+2. Find those by hand as in section 1, put their VAs into `fl_addrs.h`, and set `PULP_FL_BUILD` to
    the new build.
 3. Run `python flsigs.py` (about 20 s). It rewrites every pattern from the VAs, checks each one the
    way the engine will (one match, decodes to its VA), and writes nothing if any fails.
@@ -1320,7 +1324,7 @@ logged.
 ### Mouse arrows (`cur`)
 Each FL sends where its mouse is over the piano roll or playlist grid (`cursor_poll`, every `CUR_SEND_MS`
 50 ms while it moves, as song position: tick and key / track), and draws the others' as small layered
-windows (`FlimCursor`, `cursor_update` on a 40 ms main-thread timer) where that position is in its own view.
+windows (`PulpCursor`, `cursor_update` on a 40 ms main-thread timer) where that position is in its own view.
 They flickered (shown / hidden many times a second):
 - The sender only counted the mouse as over the grid when the window under it *was* the grid. FL's hints,
   tooltips and drag images open right under the mouse, so it kept flipping to "not over a grid". Now a
@@ -1333,9 +1337,9 @@ They flickered (shown / hidden many times a second):
   unsigned difference was 4294967295 ms. Signed now.)
 - Measured with a scripted third person sending positions that flip to "not over a grid" every 200 ms:
   before, the arrow flipped 13-16 times in 4.5 s; after, it showed once and stayed.
-- "Show cursors" in flim's window (`flim.ini` `show_cursors=0` to hide; `g_showCursors`, re-read on
+- "Show cursors" in Pulp's window (`pulp.ini` `show_cursors=0` to hide; `g_showCursors`, re-read on
   `GUI_SETTINGS`) hides the others' arrows here. This FL still sends its own.
-- `FLIM_CURSOR_NOCOVER=1` (tests) draws arrows even where another window covers FL.
+- `PULP_CURSOR_NOCOVER=1` (tests) draws arrows even where another window covers FL.
 
 ## 9. Networks and mixed FL builds
 
@@ -1371,8 +1375,8 @@ such projects went out with no samples at all.
 - **"Made with a newer FL" question.** Loading a project or `.fst` saved by a newer FL makes FL ask
   "This project/preset has been created using a more recent version of FL Studio (|x|) than yours
   (|y|)... continue loading?" (Yes / No / Get latest version, through `MSGBOX2_VA` = `sub_9636A0`;
-  the loader `sub_F46490` aborts on No / Cancel). During flim's own loads the detour answers Yes and
-  tells flim's window once. It recognises the question by this FL's build number in the text.
+  the loader `sub_F46490` aborts on No / Cancel). During Pulp's own loads the detour answers Yes and
+  tells Pulp's window once. It recognises the question by this FL's build number in the text.
 - **Version stamps.** Every saved state starts with events 199 (version text), 159 (build) and the
   escaped `0xC0000101` ("FL Studio 26.1.7.5654.5654"). `state_hash` now leaves them out. Otherwise
   the older FL saw every state it received as changed, sent it back, and the leader's reload of it
@@ -1410,8 +1414,8 @@ and keeps a sync-only FL's edits to itself. Protocol: `server/README.md`, "Host 
 
 - **Who may.** The built-in host's own window (`host_admin`, people list from `host_people`), and the session
   leader through its engine (`GUI_ADMIN` -> `{"t":"admin",...}`) when the server allows it: `presence`
-  carries `leaderControls` (host.c: flim.ini `host_leaderctl`, only when the hosting PC doesn't join; the
-  Node server: always). The engine forwards each `presence` / `welcome` to flim's window as `GUI_PEOPLE`
+  carries `leaderControls` (host.c: pulp.ini `host_leaderctl`, only when the hosting PC doesn't join; the
+  Node server: always). The engine forwards each `presence` / `welcome` to Pulp's window as `GUI_PEOPLE`
   (`on_peers`) and the window decides what to enable; the server checks again.
 - **Give host** swaps the roles and sends `presence`, the same message as when a leader leaves. The engine's
   presence handler already made `g_isLeader` follow the roles (the leave case); it now also notices a leader
@@ -1455,11 +1459,11 @@ goes the same way (`notes_merge_repair`). A clone's notes go out as a full state
 
 **Glow.** The recv thread takes the sender's color (t_msgGlow, from the top level `"from"`) into QItem.glow. `do_notes` /
 `do_clips` / merge compare before and after (`glow_changed`), params go to `glow_param`; `glow_update` runs on CUR_TIMER.
-Hidden while FL is minimized or Show cursors is off, and where another window covers the spot (FLIM_CURSOR_NOCOVER=1 for tests).
+Hidden while FL is minimized or Show cursors is off, and where another window covers the spot (PULP_CURSOR_NOCOVER=1 for tests).
 
 - A channel's plugin window: object +0x150 -> form, form +0x45c -> HWND (`CHAN_FORM`). Upstream's +0xb8 is FL 25's; on a
   channel in FL 2026 it holds an object whose +0x45c stays 0. Found with the window open by walking the channel's offsets.
   A mixer slot's is one step further: +0xb8 -> +0x8 -> form (`unit_form`, section 5).
 - FL 2026's form classes under the main form: `TStepSeqForm` (channel rack), `TFXForm` (mixer), `TEventEditForm`.
-- `client/dev/live_test.py` `merge` needs a session in merge mode (`FLIM_NOTES_MODE=merge` on the FL that creates it, else
+- `client/dev/live_test.py` `merge` needs a session in merge mode (`PULP_NOTES_MODE=merge` on the FL that creates it, else
   skipped). The whole suite passes in both modes. The tests read the log; how the glow looks has to be checked by eye.

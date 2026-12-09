@@ -1,7 +1,7 @@
-# Start an FL Studio from any folder with the flim engine in it, the way flim.exe does (started
-# suspended, engine loaded, resumed), without flim.exe or flim.ini: e.g. a second, older FL build.
+# Start an FL Studio from any folder with the Pulp engine in it, the way pulp.exe does (started
+# suspended, engine loaded, resumed), without pulp.exe or pulp.ini: e.g. a second, older FL build.
 #   python flrun.py "<FL folder>" <name> [ws://localhost:8080]  -> prints FL's pid
-# The engine is client\out\flim_engine.dll (build.bat). It connects to the url at start (FLIM_AUTOCONNECT).
+# The engine is client\out\pulp_engine.dll (build.bat). It connects to the url at start (PULP_AUTOCONNECT).
 # Start it from PowerShell or cmd: an FL started from a sandboxed shell (Claude Code's Bash tool) couldn't
 # open 32-bit VSTs through FL's bridge ("dblue Glitch v1.3 could not be opened"); the same FL started
 # from PowerShell could.
@@ -24,9 +24,9 @@ k32.CreateRemoteThread.restype = W.HANDLE
 k32.CreateRemoteThread.argtypes = [W.HANDLE, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, W.DWORD, ctypes.c_void_p]
 
 def run(fl_dir, name, url=None):
-    dll = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'out', 'flim_engine.dll'))
-    env = dict(os.environ, FLIM_NAME=name)
-    if url: env['FLIM_AUTOCONNECT'] = url
+    dll = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'out', 'pulp_engine.dll'))
+    env = dict(os.environ, PULP_NAME=name)
+    if url: env['PULP_AUTOCONNECT'] = url
     block = ''.join('%s=%s\0' % kv for kv in sorted(env.items(), key=lambda kv: kv[0].upper())) + '\0'
     si, pi = SI(), PI()
     si.cb = ctypes.sizeof(SI)

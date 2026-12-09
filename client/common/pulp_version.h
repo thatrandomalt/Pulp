@@ -1,0 +1,7 @@
+// Pulp version = date of the GitHub push it belongs to (YY.MM.DD).
+// Stamped by tools/make_github.ps1 (today's date, or -Version YY.MM.DD); don't edit by hand.
+#define PULP_VER_Y 26
+#define PULP_VER_M 12
+#define PULP_VER_D 9
+#define PULP_VERSION   "26.12.09"
+#define PULP_VERSION_W L"26.12.09"

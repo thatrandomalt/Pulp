@@ -1,5 +1,5 @@
 @echo off
-REM Build flim.exe (launcher) + flim_engine.dll (injected engine).
+REM Build pulp.exe (launcher) + pulp_engine.dll (injected engine).
 REM Requires MSVC Build Tools. Output goes to client\native\out\.
 setlocal
 
@@ -15,19 +15,19 @@ set OUT=%ROOT%out
 if not exist "%OUT%" mkdir "%OUT%"
 
 echo === compiling engine resource ===
-rc /nologo /fo "%OUT%\flim_engine.res" "%ROOT%engine\flim_engine.rc"
+rc /nologo /fo "%OUT%\pulp_engine.res" "%ROOT%engine\pulp_engine.rc"
 if errorlevel 1 exit /b 1
 
 echo === compiling engine DLL ===
-cl /nologo /O2 /W3 /LD "%ROOT%engine\flim_engine.c" "%OUT%\flim_engine.res" /Fe:"%OUT%\flim_engine.dll" /Fo:"%OUT%\\" winhttp.lib
+cl /nologo /O2 /W3 /LD "%ROOT%engine\pulp_engine.c" "%OUT%\pulp_engine.res" /Fe:"%OUT%\pulp_engine.dll" /Fo:"%OUT%\\" winhttp.lib
 if errorlevel 1 exit /b 1
 
 echo === compiling launcher resource ===
-rc /nologo /fo "%OUT%\flim.res" "%ROOT%launcher\flim.rc"
+rc /nologo /fo "%OUT%\pulp.res" "%ROOT%launcher\pulp.rc"
 if errorlevel 1 exit /b 1
 
 echo === compiling launcher exe ===
-cl /nologo /O2 /W3 "%ROOT%launcher\flim.c" "%ROOT%launcher\host.c" "%OUT%\flim.res" /Fe:"%OUT%\flim.exe" /Fo:"%OUT%\\" /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED user32.lib
+cl /nologo /O2 /W3 "%ROOT%launcher\pulp.c" "%ROOT%launcher\host.c" "%OUT%\pulp.res" /Fe:"%OUT%\pulp.exe" /Fo:"%OUT%\\" /link /SUBSYSTEM:WINDOWS /MANIFEST:EMBED user32.lib
 if errorlevel 1 exit /b 1
 
 echo === done ===

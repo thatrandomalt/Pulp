@@ -4,7 +4,7 @@
 # addresses come from the engine's signatures (V(p, name) below).
 import ctypes, fl, json, struct, os, re, subprocess, sys, time
 
-LOG = os.path.join(os.environ['TEMP'], 'flim_engine.log')
+LOG = os.path.join(os.environ['TEMP'], 'pulp_engine.log')
 
 def session_pids(log=LOG):
     a = b = None
@@ -33,7 +33,7 @@ def build_vas(pid):
     k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)); k.CloseHandle(h)
     dll = os.path.join(os.path.dirname(buf.value), 'FLEngine_x64.dll')
     st = os.stat(dll)
-    cache = os.path.join(os.environ['TEMP'], 'flim_vas_%d_%d.json' % (st.st_size, int(st.st_mtime)))
+    cache = os.path.join(os.environ['TEMP'], 'pulp_vas_%d_%d.json' % (st.st_size, int(st.st_mtime)))
     if not os.path.exists(cache):
         here = os.path.dirname(os.path.abspath(__file__))
         out = subprocess.run([sys.executable, os.path.join(here, 'flsigs.py'), '--json'], cwd=here, capture_output=True,

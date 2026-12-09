@@ -1,5 +1,5 @@
-// flim engine (native, injected into FL). v3: params + plugin state + channels.
-//  - joins a named room on flim-server (first in = leader)
+// Pulp engine (native, injected into FL). v3: params + plugin state + channels.
+//  - joins a named room on pulp-server (first in = leader)
 //  - DETECT: polls params through FL's ProcessRECEvent (f4e910, REC_GetValue)
 //            and sends param.set ops keyed by REC event id. Watched: channel settings
 //            (vol/pan/filter/pitch/route/arp...), channel plugin params, mixer vol/pan/stereo/mute/EQ,
@@ -20,15 +20,15 @@
 //         stays off in a build where they aren't found
 //  - BIG: ops over 32 KB (projects, plugin states, join answers) go through the server's blob store
 //         over HTTP; the WebSocket carries a reference ("big messages")
-//  - NET: WinHTTP WebSocket (ws:// or wss://). Not connected at start: flim.exe's window connects
-//         and disconnects, and shows the status, transfers and a log (WM_COPYDATA, "flim window
+//  - NET: WinHTTP WebSocket (ws:// or wss://). Not connected at start: pulp.exe's window connects
+//         and disconnects, and shows the status, transfers and a log (WM_COPYDATA, "Pulp window
 //         link"); nothing is drawn into FL's own UI except other people's mouse arrows.
-// Config: user name from flim.ini (set by flim.exe). Env overrides for dev/tests:
-//         FLIM_NAME, FLIM_ROOM (default FLIM), FLIM_AUTOCONNECT=<url> (+ FLIM_PASSWORD) connects
-//         at startup; legacy FLIM_SERVER=host:port means FLIM_AUTOCONNECT=ws://host:port.
-//         Tests only: FLIM_SAMPLE_NOLOCAL=1 (always download samples), FLIM_CURSOR_NOCOVER=1 (show
+// Config: user name from pulp.ini (set by pulp.exe). Env overrides for dev/tests:
+//         PULP_NAME, PULP_ROOM (default PULP), PULP_AUTOCONNECT=<url> (+ PULP_PASSWORD) connects
+//         at startup; legacy PULP_SERVER=host:port means PULP_AUTOCONNECT=ws://host:port.
+//         Tests only: PULP_SAMPLE_NOLOCAL=1 (always download samples), PULP_CURSOR_NOCOVER=1 (show
 //         other people's arrows even where another window covers FL).
-// Logs to %TEMP%\flim_engine.log.
+// Logs to %TEMP%\pulp_engine.log.
 
 #include <windows.h>
 #include <winhttp.h>
@@ -39,12 +39,12 @@
 #include <stdint.h>
 #include <ctype.h>
 #include <shlobj.h>
-#include "../common/flim_config.h"
-#include "../common/flim_url.h"
+#include "../common/pulp_config.h"
+#include "../common/pulp_url.h"
 #include "../common/flim_notes_crdt.h"
-#include "../common/flim_zip.h"
-#include "../common/flim_res.h"
-#include "../common/flim_version.h"
+#include "../common/pulp_zip.h"
+#include "../common/pulp_res.h"
+#include "../common/pulp_version.h"
 #include <bcrypt.h>
 #include <dbghelp.h>
 #pragma comment(lib, "winhttp.lib")
@@ -57,7 +57,7 @@
 #define FL_MODULE    L"FLEngine_x64.dll"
 #define IMG_BASE     0x400000      // image base of the VAs below; runtime addr = module + (VA - IMG_BASE)
 // FL's functions and globals: found by signature in FLEngine_x64.dll at start (fl_addrs.h, "FL addresses"
-// below), or FL FLIM_FL_BUILD's own VAs. The *_VA defines name them.
+// below), or FL PULP_FL_BUILD's own VAs. The *_VA defines name them.
 enum {
 #define FLA(n, va, off, nx, pat) FA_##n,
 #include "fl_addrs.h"
@@ -187,7 +187,7 @@ static void resync(const char *why);
 static void resync_asked(void);
 static void notes_send_channel(int c);
 static volatile LONG g_notesMerge = 0;       // this session merges notes edited at once (the welcome says)
-static int  g_wantMerge = 0;                 // if we create the room: ask for that (Rooms dialog / FLIM_NOTES_MODE=merge)
+static int  g_wantMerge = 0;                 // if we create the room: ask for that (Rooms dialog / PULP_NOTES_MODE=merge)
 static uint32_t g_applyGlow = 0;             // main thread: the sender's color of the merge op being applied
 static void notes_merge_local(int p);
 static void notes_merge_remote(int p, const unsigned char *wire, unsigned bytes, int full);
@@ -394,7 +394,7 @@ static volatile LONG g_sc[SC_N] = { 0, 0, 0 };
 // loading) is dropped there: the leader applied a member's edit after its snapshot while the member's load
 // wiped it, and the two differed until the safety net. Now both lose that one edit.
 static volatile LONG g_projEpoch = 0;
-static volatile LONG g_showCursors = 1;    // flim's window: "Show cursors" (flim.ini show_cursors)
+static volatile LONG g_showCursors = 1;    // Pulp's window: "Show cursors" (pulp.ini show_cursors)
 static __declspec(thread) int t_msgEp = -1;
 static void sc_done(int kind, const int *from, int n);
 static void sc_done_patop(int k, const int *pats, int n, int delta, int target);
@@ -408,7 +408,7 @@ static uint32_t sc_mix_map_value(uint32_t v, int from);
 static void sc_done_add(int k, int n0);
 static volatile LONG g_peerQueued = 0;     // such tasks still waiting in the queue
 static volatile LONG g_structGen;          // (with the units below)
-// The detailed log (flim.ini log_detailed, "Detailed log" in flim's window): every op sent and received,
+// The detailed log (pulp.ini log_detailed, "Detailed log" in Pulp's window): every op sent and received,
 // and a digest of the project's structure every DIGEST_MS. Two people's logs side by side then show
 // where they stopped matching (ops in carry the server's sequence number: same order for everyone).
 static volatile LONG g_logDetailed = 0;
@@ -418,7 +418,7 @@ static void logmsg(const char *fmt, ...) {
     char path[MAX_PATH], line[8192];
     va_list ap; va_start(ap, fmt); _vsnprintf_s(line, sizeof(line), _TRUNCATE, fmt, ap); va_end(ap);
     GetTempPathA(MAX_PATH, path);
-    strcat_s(path, MAX_PATH, "flim_engine.log");
+    strcat_s(path, MAX_PATH, "pulp_engine.log");
     {   // one append per line, shared: other threads (and other FLs) write the same file at the same time
         HANDLE f = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, 0, NULL);
         if (f != INVALID_HANDLE_VALUE) {
@@ -513,7 +513,7 @@ static uint32_t mute_get(int t, int solo) {
 
 // The channel rack's solo is each person's own too. FL's toggle (sub_FFAAA0, chsolo_detour) turns the other
 // channels off, keeping each one's on/off from before in CH_PRESOLO (2 on, 1 off) for the unsolo; a solo is FL's
-// shape (one channel on, the rest off, CH_SOLOSKIP aside), and CH_PRESOLO stays behind after it. So flim takes a
+// shape (one channel on, the rest off, CH_SOLOSKIP aside), and CH_PRESOLO stays behind after it. So Pulp takes a
 // solo as on from the toggle until that shape is gone, and meanwhile a channel's on/off as the others know it is
 // its CH_PRESOLO.
 #define CH_ON        0x32e         // byte: the channel is on (FL's isChannelSolo reads it)
@@ -612,7 +612,7 @@ static int add_slot(uint32_t id) {
 }
 
 // A track / channel just inserted (here or by a peer): its values watched at once, from FL's defaults. Left to the
-// poll thread's rescan (which waits while the main thread is in a flim task), a value set meanwhile became its start
+// poll thread's rescan (which waits while the main thread is in a Pulp task), a value set meanwhile became its start
 // and was never sent (live_test stress: a volume on a new track stayed on one FL). Its plugins come with rescan.
 static void watch_track(int t) {
     int k, sl;
@@ -795,9 +795,9 @@ static int ws_open(const NetUrl *u, NetConn *c, char *err, int errcap) {
     HINTERNET req = NULL;
     DWORD status = 0, sl = sizeof(status);
     memset(c, 0, sizeof(*c));
-    c->ses = WinHttpOpen(L"flim/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    c->ses = WinHttpOpen(L"pulp/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!c->ses)   // before Windows 8.1
-        c->ses = WinHttpOpen(L"flim/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        c->ses = WinHttpOpen(L"pulp/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!c->ses) goto fail;
     WinHttpSetTimeouts(c->ses, 0, 15000, 30000, 30000);          // resolve, connect, send, handshake reply
     c->con = WinHttpConnect(c->ses, u->host, u->port, 0);
@@ -810,7 +810,7 @@ static int ws_open(const NetUrl *u, NetConn *c, char *err, int errcap) {
     if (!WinHttpReceiveResponse(req, NULL)) goto fail;
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                         &status, &sl, WINHTTP_NO_HEADER_INDEX);
-    if (status != 101) { sprintf_s(err, errcap, "not a flim server (HTTP %lu)", status); goto out; }
+    if (status != 101) { sprintf_s(err, errcap, "not a Pulp server (HTTP %lu)", status); goto out; }
     c->ws = WinHttpWebSocketCompleteUpgrade(req, 0);
     if (!c->ws) goto fail;
     WinHttpCloseHandle(req);      // idle connections are fine: the server pings every 15 s
@@ -826,7 +826,7 @@ out:
 // ---------------- main-thread task queue ----------------
 static HWND g_taskWnd = NULL;     // hidden window whose window procedure runs the queue (see main-thread apply)
 static void wake_main(void) {
-    if (g_taskWnd) PostMessageW(g_taskWnd, WM_APP + 0x32 /* WM_FLIM_TASKS */, 0, 0);
+    if (g_taskWnd) PostMessageW(g_taskWnd, WM_APP + 0x32 /* WM_PULP_TASKS */, 0, 0);
     else if (g_mainWnd) PostMessageW(g_mainWnd, WM_NULL, 0, 0);
 }
 
@@ -1251,11 +1251,11 @@ static char *tmp_path(const char *tag) {
 // { MIDI list (226: each person's own hardware, never synced), internal list }, each a TList (items +8,
 // count +0x10) of 28-byte records: +0 formula object, +8 source (the clip's or controller's REC base:
 // channel index << 16, or its mixer slot's), +0xC runtime, +0x10 target REC id, +0x14 flags (8 internal),
-// +0x18 smoothing. FL renumbers both ends itself on every structural change flim replays.
+// +0x18 smoothing. FL renumbers both ends itself on every structural change Pulp replays.
 // - A target's value comes from its clip or controller on each FL as it plays: it is never sent or applied
 //   as a param (one person playing moved everyone's automated knob).
 // - Links travel with their source's state: unit_save appends the unit's own links as 227 (+230), sent
-//   in a field of their own ("lk": an older flim never loads them). A load of a state with links first
+//   in a field of their own ("lk": an older Pulp never loads them). A load of a state with links first
 //   drops the unit's links (LINKDEL), as FL's loader appends the ones in a state whatever its mask, and
 //   then sorts the list (links_sort), as FL's loader doesn't for a channel or slot. Link edits made here
 //   send the unit's state (links_scan). Before, a clip made, cloned or merged in a session reached the
@@ -1454,7 +1454,7 @@ static void links_sort(void) {
     LeaveCriticalSection(song_lock());
 }
 // Where a saved state's links (links_append) start. They travel apart ("lk", unit_json_fields): an older
-// flim would load them on top of the ones it has, again with every state.
+// Pulp would load them on top of the ones it has, again with every state.
 static int linkat_cb(void *ctx, int id, const unsigned char *p, size_t n, size_t at, size_t end) {
     (void)p; (void)n; (void)end;
     if (id == EV_LINK || id == EV_LINKFORM) { *(size_t *)ctx = at; return 0; }
@@ -1664,8 +1664,8 @@ static void progress_quiet(int on) {
     __try { *(int *)(**(char ***)(g_flBase + (MAINOBJ_VA - IMG_BASE)) + FORM_NOPROGRESS) += on ? 1 : -1; }
     __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
-static int g_flimLoad = 0;                // main thread: inside one of our LoadPresetFile calls (msgbox_detour)
-static int g_flimProjLoad = 0;            // main thread: inside our load of the leader's project (msgbox_detour)
+static int g_pulpLoad = 0;                // main thread: inside one of our LoadPresetFile calls (msgbox_detour)
+static int g_pulpProjLoad = 0;            // main thread: inside our load of the leader's project (msgbox_detour)
 
 // A state loaded while a sample in it was still a silent placeholder: once the sample is in, this
 // state is loaded again, not the plugin's own save of itself, which may have adapted to the
@@ -1737,10 +1737,10 @@ static void do_load(const QItem *it) {
     if ((it->mode & LOAD_LINKS) || lf.has) links_drop(it->unit, it->a, it->b);   // the state's links replace this unit's
     progress_quiet(1);
     mh0 = it->unit == U_CH ? meta_chan_hash(it->a) : 0;
-    g_flimLoad = 1;
+    g_pulpLoad = 1;
     __try { r = loadpreset_call(g_loadPreset, w, unit_mask(it->unit), obj, LOADPRESET_NOEDITOR); }
     __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("LOAD faulted unit=%d %d/%d", it->unit, it->a, it->b); }
-    g_flimLoad = 0;
+    g_pulpLoad = 0;
     if (lf.has) links_sort();
     progress_quiet(0);
     dstr_free(w);
@@ -3271,7 +3271,7 @@ static void meta_absorb(void) {
 }
 
 // ---------------- mixer track structure ----------------
-// Inserting or deleting mixer tracks renumbers every later track, and everything flim syncs per
+// Inserting or deleting mixer tracks renumbers every later track, and everything Pulp syncs per
 // track (params, effect slots, names, routing) is keyed by number. So the change itself travels as
 // one op, {"kind":"mix.struct","n0":<count before>,"n":<after>,"del":[old numbers],"ins":[new
 // numbers]}, which the others replay with FL's own functions (they also renumber sends, channel
@@ -3347,7 +3347,7 @@ static int mix_diff(void *const *old, int n0, int *del, int *nd, int *ins, int *
     return n;
 }
 
-// Tracks renumbered: each effect slot's bookkeeping, each value flim last saw, and each name / color /
+// Tracks renumbered: each effect slot's bookkeeping, each value Pulp last saw, and each name / color /
 // route baseline follow their track (from[]: new number -> old, -1 = new). Re-taking them from FL instead
 // swallowed edits made in the same moment (they never went out).
 static void mix_rebaseline(const int *from, int n) {
@@ -3364,7 +3364,7 @@ static void mix_rebaseline(const int *from, int n) {
             else { memset(u, 0, sizeof(*u)); g_fxN[t][s] = 0; }
             // a moved track's pending sends (a plugin swapped or edited just before) go with it
             if (f != t && f >= 0) { u->hash = 0; if (!u->identAt && !u->lastAct) u->baselineAt = GetTickCount() + REBASE_MS; }
-            // a moved track keeps the plugins flim knew in it: one swapped meanwhile is still found by do_struct
+            // a moved track keeps the plugins Pulp knew in it: one swapped meanwhile is still found by do_struct
             if (t < n && f < 0) u->inst = plugin_inst(fx_obj(t, s));
         }
     (void)i;
@@ -4056,10 +4056,10 @@ static void wguard_pass(void) {
     g_wguardLast = now;
 }
 
-// ---------------- flim window link: status, log, Connect / Disconnect ----------------
-// flim draws nothing into FL's own UI: the connection status, who is where, sample transfers and a
-// log of what happened live in flim.exe's window, which also connects and disconnects. flim.exe
-// hands its window over in FLIM_GUI when it starts FL, or introduces itself later (GUI_HELLO).
+// ---------------- Pulp window link: status, log, Connect / Disconnect ----------------
+// Pulp draws nothing into FL's own UI: the connection status, who is where, sample transfers and a
+// log of what happened live in pulp.exe's window, which also connects and disconnects. pulp.exe
+// hands its window over in PULP_GUI when it starts FL, or introduces itself later (GUI_HELLO).
 // WM_COPYDATA, UTF-8 text:
 //   engine -> window (wParam = our task window): GUI_STATUS "<state>\t<text>", GUI_LOG "<line>",
 //                                                 GUI_ALERT "<text>" (a popup: the session leader left...),
@@ -4068,17 +4068,17 @@ static void wguard_pass(void) {
 //                                                   from the session, "B\t<id>\t<name>\t<IP banned 0/1>\n" (on_peers)
 //   window -> engine (to our task window):       GUI_CONNECT "<url>\n<password>\n<name>\n<room>\n<room password>\n<merge 0/1>",
 //                                                 GUI_DISCONNECT, GUI_HELLO,
-//                                                 GUI_SETTINGS (flim.ini changed: plugin_lock_s),
+//                                                 GUI_SETTINGS (pulp.ini changed: plugin_lock_s),
 //                                                 GUI_RESYNC ("Resync from host": the leader's project now),
 //                                                 GUI_ADMIN "<action>\t<id>\t<on 0/1>" (host controls, as the leader)
 // Ours go out from a thread of our own with a timeout, so a busy or closed window never holds FL up.
-// (GUI_* kinds and NET_* states: common/flim_config.h)
+// (GUI_* kinds and NET_* states: common/pulp_config.h)
 static volatile LONG g_netState = NET_OFF;
 static volatile LONG g_uiWanted = 0;      // FL has settled: the main thread runs ui_start
 static CRITICAL_SECTION g_netTextLock;    // who is where (focus) and the arrows (cursors), below
 static char     g_myName[96];             // UTF-8, sanitized
-static HWND     g_gui = NULL;             // flim.exe's window
-static volatile LONG g_plugLockMs = FLIM_LOCK_S_MAX * 1000;   // a plugin lock is held this long after our last change
+static HWND     g_gui = NULL;             // pulp.exe's window
+static volatile LONG g_plugLockMs = PULP_LOCK_S_MAX * 1000;   // a plugin lock is held this long after our last change
 typedef struct GuiMsg { struct GuiMsg *next; int kind; char text[1]; } GuiMsg;
 static CRITICAL_SECTION g_guiLock;        // the queue and g_netLine
 static GuiMsg  *g_guiHead, *g_guiTail;
@@ -4103,7 +4103,7 @@ static void cursor_update(void);
 #define ALIVE_MS      3000
 #define LEADER_STUCK_MS 30000
 #define LEADER_LOAD_MS  300000      // ...unless the leader's FL said it is opening a project (a big one takes minutes)
-static volatile DWORD g_leaderAliveAt = 0;  // member: the leader's last "alive" (0 = its flim doesn't send them)
+static volatile DWORD g_leaderAliveAt = 0;  // member: the leader's last "alive" (0 = its Pulp doesn't send them)
 static volatile LONG  g_leaderStuck = 0;    // member: warned about it already
 
 static void gui_push(int kind, const char *text) {
@@ -4165,7 +4165,7 @@ static void gui_log(const char *line) {
         if (strncmp(line, KEEP[i], strlen(KEEP[i])) == 0) { gui_push(GUI_LOG, line); return; }
 }
 
-// Any thread: the status the flim window shows (UTF-8); a change of state goes into its log too.
+// Any thread: the status the Pulp window shows (UTF-8); a change of state goes into its log too.
 static void net_status(int state, const char *fmt, ...) {
     char a[256], line[320];
     LONG was;
@@ -4185,14 +4185,14 @@ static char g_netErr[160];         // why the server ended the current connectio
 static volatile LONG g_kicked;     // ...because the host removed us (host controls)
 
 // welcome / presence: "Connected to <server> · leader · 3 people"
-// The room on the server: FLIM unless flim's room browser or FLIM_ROOM says otherwise.
-static char g_room[64] = "FLIM", g_roomPw[256];
+// The room on the server: PULP unless Pulp's room browser or PULP_ROOM says otherwise.
+static char g_room[64] = "PULP", g_roomPw[256];
 static void room_set(const char *room) {            // room goes into JSON unescaped: keep it simple
     int i, o = 0;
     for (i = 0; room && room[i] && o < (int)sizeof(g_room) - 1; i++)
         if (isalnum((unsigned char)room[i]) || room[i] == '-' || room[i] == '_') g_room[o++] = room[i];
     g_room[o] = 0;
-    if (!o) strcpy_s(g_room, sizeof(g_room), "FLIM");
+    if (!o) strcpy_s(g_room, sizeof(g_room), "PULP");
 }
 static void net_show_connected(const char *m) {
     const char *p = strstr(m, "\"peers\":[");
@@ -4200,13 +4200,13 @@ static void net_show_connected(const char *m) {
     while (p && (p = strstr(p + 1, "\"role\":\"")) != NULL) n++;
     char where[600], room[100] = "";
     focus_summary(where, sizeof(where), " \xC2\xB7 ");
-    if (_stricmp(g_room, "FLIM") != 0) sprintf_s(room, sizeof(room), ", room %s", g_room);
+    if (_stricmp(g_room, "PULP") != 0) sprintf_s(room, sizeof(room), ", room %s", g_room);
     if (g_notesMerge) strcat_s(room, sizeof(room), ", notes merge");
     net_status(NET_ON, "Connected to %s%s \xC2\xB7 %s \xC2\xB7 %d %s%s%s", g_netShown, room, g_isLeader ? "leader" : g_syncOnly ? "sync-only (your edits stay here)" : "member",
                n, n == 1 ? "person" : "people", where[0] ? " \xC2\xB7 " : "", where);
 }
 
-// Main thread, once FL has settled: the arrows' timer, and our status for the flim window.
+// Main thread, once FL has settled: the arrows' timer, and our status for the Pulp window.
 static void ui_start(void) {
     if (g_taskWnd) SetTimer(g_taskWnd, CUR_TIMER, CUR_TIMER_MS, NULL);
     if (g_taskWnd) SetTimer(g_taskWnd, BACKUP_TIMER, 60000, NULL);
@@ -4218,7 +4218,7 @@ static volatile LONG g_backupMin;
 static void leader_name_project(void);
 static void backup_setting(void);
 static void backup_tick(void);
-// Main thread (task window): a command from the flim window, which from now on gets our news.
+// Main thread (task window): a command from the Pulp window, which from now on gets our news.
 static void gui_command(HWND from, const COPYDATASTRUCT *cd) {
     char t[4000], *pw, *name, *room, *roomPw, *merge;
     size_t n = cd->lpData ? cd->cbData : 0;
@@ -4243,9 +4243,9 @@ static void gui_command(HWND from, const COPYDATASTRUCT *cd) {
         strncpy_s(g_roomPw, sizeof(g_roomPw), roomPw ? roomPw : "", _TRUNCATE);
         if (merge) g_wantMerge = merge[0] == '1';
         if (name && name[0]) {
-            wchar_t w[128], clean[FLIM_NAME_MAX + 1];
+            wchar_t w[128], clean[PULP_NAME_MAX + 1];
             MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 128);
-            if (flim_sanitize_name(w, clean, FLIM_NAME_MAX + 1))
+            if (pulp_sanitize_name(w, clean, PULP_NAME_MAX + 1))
                 WideCharToMultiByte(CP_UTF8, 0, clean, -1, g_myName, sizeof(g_myName), NULL, NULL);
         }
         if (g_netState == NET_ON || g_netState == NET_CONNECTING) net_disconnect();
@@ -4253,10 +4253,10 @@ static void gui_command(HWND from, const COPYDATASTRUCT *cd) {
         break;
     case GUI_DISCONNECT: net_disconnect(); break;
     case GUI_SETTINGS:
-        g_plugLockMs = flimcfg_lock_s() * 1000;
+        g_plugLockMs = pulpcfg_lock_s() * 1000;
         backup_setting();
-        g_logDetailed = flimcfg_log_detailed();
-        InterlockedExchange(&g_showCursors, flimcfg_show_cursors());
+        g_logDetailed = pulpcfg_log_detailed();
+        InterlockedExchange(&g_showCursors, pulpcfg_show_cursors());
         logmsg("settings: others' cursors %s; plugin lock %ld s, project backup every %ld min (0 = off), detailed log %s", g_showCursors ? "shown" : "hidden", g_plugLockMs / 1000, g_backupMin,
                g_logDetailed ? "on" : "off");
         if (g_isLeader && g_netState == NET_ON) leader_name_project();   // a song name typed in mid-session
@@ -4281,7 +4281,7 @@ static void gui_command(HWND from, const COPYDATASTRUCT *cd) {
 // tasks run on FL's thread. When FL's load is over and things are quiet, all baselines
 // are re-taken. The leader then sends the project FILE (members open the same .flp);
 // a member that loaded something on its own asks the leader for its project instead.
-// Both sides work on "<name>_flim_MMDD_hhmm.flp" so Ctrl+S never touches the original file
+// Both sides work on "<name>_pulp_MMDD_hhmm.flp" so Ctrl+S never touches the original file
 // and reopening the original never overwrites an earlier session's copy.
 static volatile LONG  g_inHook = 0;
 static volatile LONG  g_projBusy = 0;          // project mode
@@ -4397,26 +4397,26 @@ static const wchar_t *base_name(const wchar_t *p) {
     if (c && (!b || c > b)) b = c;
     return b ? b + 1 : p;
 }
-// "<stem>_flim.flp" or "<stem>_flim_MMDD_hhmm.flp": already a session copy, work on it directly.
-static int is_flim_name(const wchar_t *p) {
+// "<stem>_pulp.flp" or "<stem>_pulp_MMDD_hhmm.flp": already a session copy, work on it directly.
+static int is_pulp_name(const wchar_t *p) {
     size_t n = wcslen(p);
     int i;
-    if (ends_with_ci(p, L"_flim.flp")) return 1;
+    if (ends_with_ci(p, L"_pulp.flp")) return 1;
     if (n < 19 || _wcsicmp(p + n - 4, L".flp") != 0) return 0;
-    const wchar_t *t = p + n - 19;                     // "_flim_MMDD_hhmm.flp"
-    if (_wcsnicmp(t, L"_flim_", 6) != 0 || t[10] != L'_') return 0;
+    const wchar_t *t = p + n - 19;                     // "_pulp_MMDD_hhmm.flp"
+    if (_wcsnicmp(t, L"_pulp_", 6) != 0 || t[10] != L'_') return 0;
     for (i = 6; i < 15; i++) if (i != 10 && !iswdigit(t[i])) return 0;
     return 1;
 }
-// path with its extension replaced by "_flim_MMDD_hhmm.flp" (local time).
-static void flim_name(const wchar_t *path, wchar_t *out, int cap) {
+// path with its extension replaced by "_pulp_MMDD_hhmm.flp" (local time).
+static void pulp_name(const wchar_t *path, wchar_t *out, int cap) {
     SYSTEMTIME st;
     GetLocalTime(&st);
     wcscpy_s(out, cap, path);
     wchar_t *dot = wcsrchr(out, L'.'), *sl = wcsrchr(out, L'\\');
     if (dot && (!sl || dot > sl)) *dot = 0;
     size_t n = wcslen(out);
-    swprintf_s(out + n, cap - n, L"_flim_%02d%02d_%02d%02d.flp", st.wMonth, st.wDay, st.wHour, st.wMinute);
+    swprintf_s(out + n, cap - n, L"_pulp_%02d%02d_%02d%02d.flp", st.wMonth, st.wDay, st.wHour, st.wMinute);
 }
 
 // An existing file at p is kept as p.bak (replacing an older .bak) before p is rewritten.
@@ -4529,13 +4529,13 @@ static unsigned char *project_snapshot(size_t *n) {
     return d;
 }
 
-// Leader, after a local load: work on <name>_flim_MMDD_hhmm.flp (a copy next to the original) and
+// Leader, after a local load: work on <name>_pulp_MMDD_hhmm.flp (a copy next to the original) and
 // send that file to the members. Untitled projects (new from template) go as a snapshot.
 static void song_dir_set(const wchar_t *dir);
 static int temp_project_rescue(const wchar_t *cur);
 static void leader_name_project(void);
 static void leader_project_loaded(void) {
-    wchar_t cur[MAX_PATH], flim[MAX_PATH + 16];
+    wchar_t cur[MAX_PATH], copy[MAX_PATH + 16];
     size_t n = 0;
     unsigned char *d = NULL;
     song_dir_set(L"");                                   // another song: samples from now on go to its folder
@@ -4543,14 +4543,14 @@ static void leader_project_loaded(void) {
     if (temp_project_rescue(cur)) return;                // opened from a zip: reopened from its song folder first
     if (!cur[0] || !file_exists_w(cur)) { leader_name_project(); fl_ustr(PROJNAME_VA, cur, MAX_PATH); }   // new: the song name, if set
     if (cur[0] && file_exists_w(cur)) {
-        if (!is_flim_name(cur)) {
-            flim_name(cur, flim, MAX_PATH + 16);
-            backup_existing(flim);                       // only if reopened within the same minute
-            if (CopyFileW(cur, flim, FALSE)) {
-                set_project_file(flim);
-                logmsg("PROJECT working copy %S (original %S is never saved by flim sessions)", flim, cur);
-                wcscpy_s(cur, MAX_PATH, flim);
-            } else logmsg("PROJECT could not create %S (error %lu); staying on the original", flim, GetLastError());
+        if (!is_pulp_name(cur)) {
+            pulp_name(cur, copy, MAX_PATH + 16);
+            backup_existing(copy);                       // only if reopened within the same minute
+            if (CopyFileW(cur, copy, FALSE)) {
+                set_project_file(copy);
+                logmsg("PROJECT working copy %S (original %S is never saved by Pulp sessions)", copy, cur);
+                wcscpy_s(cur, MAX_PATH, copy);
+            } else logmsg("PROJECT could not create %S (error %lu); staying on the original", copy, GetLastError());
         }
         d = read_file_w(cur, &n);
         if (d && solo_scan()) { int t = 0; flp_walk(d, n, solostrip_cb, &t); }
@@ -4614,7 +4614,7 @@ static void do_projdone(void) {
             g_projShortLoads = 0;
             logmsg("PROJECT the leader's project has %d channels, FL ended its load with %d again: not loading it a third time", expect, g_nChKnown);
             sprintf_s(a, sizeof(a), "The session's project didn't finish loading in FL (it has %d channels, FL ended with %d). "
-                      "If the load was stopped, press \"Resync from host...\" in flim's window when you're ready to load it.", expect, g_nChKnown);
+                      "If the load was stopped, press \"Resync from host...\" in Pulp's window when you're ready to load it.", expect, g_nChKnown);
             gui_push(GUI_ALERT, a);
         }
         return;
@@ -4630,7 +4630,7 @@ static void do_projdone(void) {
 
 static void song_of(const wchar_t *name, wchar_t *out, int cap);
 static void song_dir_of(const wchar_t *name, wchar_t *dir, int cap);
-// Leader (main thread): FL's project is untitled and flim's window has a song name (flim.ini
+// Leader (main thread): FL's project is untitled and Pulp's window has a song name (pulp.ini
 // song_name): save it as <projects>\<song>\<song>.flp and make that FL's file (title, Ctrl+S), so
 // the song, its folder and everyone's copies are named after it.
 static void leader_name_project(void) {
@@ -4639,14 +4639,14 @@ static void leader_name_project(void) {
     size_t n = 0;
     if (!g_isLeader || g_projBusy) return;
     fl_ustr(PROJNAME_VA, cur, MAX_PATH);
-    flimcfg_get(L"song_name", name, MAX_PATH);
+    pulpcfg_get(L"song_name", name, MAX_PATH);
     if ((cur[0] && file_exists_w(cur)) || !name[0]) return;   // saved already (new = "untitled.flp", no file) / no name
     song_of(name, song, MAX_PATH);
     song_dir_of(name, dir, MAX_PATH);
     swprintf_s(path, MAX_PATH * 2, L"%s\\%s.flp", dir, song);
     if (file_exists_w(path)) {                            // never over an earlier song of that name
         wchar_t t[MAX_PATH * 2];
-        flim_name(path, t, MAX_PATH * 2);
+        pulp_name(path, t, MAX_PATH * 2);
         wcscpy_s(path, MAX_PATH * 2, t);
     }
     if (!(d = project_snapshot(&n))) return;
@@ -4682,9 +4682,9 @@ static void do_projload(const QItem *it) {
     wchar_t *w = dstr_keep(path);
     __try {
         ((formfn_t)(g_flBase + (BUSYBEGIN_VA - IMG_BASE)))(form);
-        g_flimProjLoad = 1;
+        g_pulpProjLoad = 1;
         r = ((projload_t)(*(void ***)proj)[FLPROJ_LOAD_SLOT])(proj, w, 0);   // flags 0: no "save changes?" prompt
-        g_flimProjLoad = 0;
+        g_pulpProjLoad = 0;
         ((formfn_t)(g_flBase + (BUSYEND_VA - IMG_BASE)))(form);
     } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("PROJECT load faulted"); }
     if (it->mode) set_project_file(path);                     // named: Ctrl+S saves the member's own copy
@@ -4718,14 +4718,14 @@ static void resync(const char *why) {
     if (!g_isLeader) ws_send("{\"t\":\"op\",\"op\":{\"kind\":\"state.req\"}}");
     else enqueue_unit(T_PROJSNAP, 0, 0, 0, 0, NULL);
 }
-// "Resync from host" in the flim window (it asked first): now, not held to RESYNC_MS.
+// "Resync from host" in the Pulp window (it asked first): now, not held to RESYNC_MS.
 static void resync_asked(void) {
     if (g_netState != NET_ON) logmsg("SYNC resync asked for, but not connected");
     else if (member_reloading() || (g_isLeader && g_projBusy)) logmsg("SYNC resync asked for: one is already under way");
     else {
         g_resyncAt = 0;
         InterlockedExchange(&g_userResync, 1);
-        resync("asked for in the flim window");
+        resync("asked for in the Pulp window");
         InterlockedExchange(&g_userResync, 0);
     }
 }
@@ -4752,16 +4752,16 @@ static void do_projsnap(void) {
 }
 
 // ---- song folders ----
-// One folder per song in the projects folder (flim.ini projects_dir, set in flim's window): its
-// session copies (<song>_flim_MMDD_hhmm.flp, a portable .zip of each), the samples received from
+// One folder per song in the projects folder (pulp.ini projects_dir, set in Pulp's window): its
+// session copies (<song>_pulp_MMDD_hhmm.flp, a portable .zip of each), the samples received from
 // the others (flat, under their own names) and Backups\. Song = the project's file name without
-// ".flp" and flim's "_flim_MMDD_hhmm".
+// ".flp" and Pulp's "_pulp_MMDD_hhmm".
 static void song_of(const wchar_t *name, wchar_t *out, int cap) {
     size_t n;
     int i;
     wcscpy_s(out, cap, name && name[0] ? base_name(name) : L"untitled");
     for (i = 0; out[i]; i++) if (wcschr(L"\\/:*?\"<>|", out[i]) || out[i] < 32) out[i] = L'_';
-    if (is_flim_name(out)) out[wcslen(out) - (ends_with_ci(out, L"_flim.flp") ? 9 : 19)] = 0;
+    if (is_pulp_name(out)) out[wcslen(out) - (ends_with_ci(out, L"_pulp.flp") ? 9 : 19)] = 0;
     else if (ends_with_ci(out, L".flp") || ends_with_ci(out, L".zip")) out[wcslen(out) - 4] = 0;
     n = wcslen(out);
     while (n && (out[n - 1] == L'.' || out[n - 1] == L' ')) out[--n] = 0;       // Windows drops these
@@ -4770,13 +4770,13 @@ static void song_of(const wchar_t *name, wchar_t *out, int cap) {
 static void song_dir_of(const wchar_t *name, wchar_t *dir, int cap) {
     wchar_t s[MAX_PATH];
     song_of(name, s, MAX_PATH);
-    flimcfg_projects_dir(dir, cap);
+    pulpcfg_projects_dir(dir, cap);
     wcscat_s(dir, cap, L"\\");
     wcscat_s(dir, cap, s);
 }
 
 // Member: the song folder for the leader's project in op m and the session copy in it
-// (<song>_flim_MMDD_hhmm.flp; a name that already is a session copy stays as is).
+// (<song>_pulp_MMDD_hhmm.flp; a name that already is a session copy stays as is).
 static void join_dir_of(const char *m, wchar_t *dir, int cap, wchar_t *flp, int fcap) {
     const char *nk = strstr(m, "\"name\":\"");
     wchar_t name[MAX_PATH];
@@ -4792,9 +4792,9 @@ static void join_dir_of(const char *m, wchar_t *dir, int cap, wchar_t *flp, int 
     if (o) MultiByteToWideChar(CP_UTF8, 0, nm, -1, name, MAX_PATH);
     for (i = 0; name[i]; i++) if (wcschr(L"\\/:*?\"<>|", name[i]) || name[i] < 32) name[i] = L'_';
     if (!name[0]) wcscpy_s(name, MAX_PATH, L"untitled.flp");
-    if (!is_flim_name(name)) {                                 // members also work on a session copy
+    if (!is_pulp_name(name)) {                                 // members also work on a session copy
         wchar_t tmp[MAX_PATH];
-        flim_name(name, tmp, MAX_PATH);
+        pulp_name(name, tmp, MAX_PATH);
         wcscpy_s(name, MAX_PATH, tmp);
     }
     song_dir_of(name, dir, cap);
@@ -4914,7 +4914,7 @@ static volatile LONG g_mbAuto = 0;        // main thread: FL message boxes are a
 
 // A plugin FL can't open while we load someone's state (not installed here, ...): FL's reporter
 // (sub_12B88D0) shows "Warning|The plugin |NAME| is missing. ..." through this message box. It shows
-// once per plugin; later ones are answered here and noted in flim's window. The state still loads:
+// once per plugin; later ones are answered here and noted in Pulp's window. The state still loads:
 // FL keeps a silent placeholder that holds the plugin and its settings.
 #define WARNED_MAX 64
 static wchar_t *g_warned[WARNED_MAX];
@@ -4957,16 +4957,16 @@ static int msgbox_detour(void *text, uint32_t flags, void *cb) {
         logmsg("PATTERN op: answered FL's dialog (flags 0x%x)", flags);
         return (t == MB_YESNO || t == MB_YESNOCANCEL) ? IDYES : IDOK;
     }
-    if (g_flimLoad && text && plugin_warning((const wchar_t *)text, name, 128) && plugin_warning_seen(name)) return IDOK;
+    if (g_pulpLoad && text && plugin_warning((const wchar_t *)text, name, 128) && plugin_warning_seen(name)) return IDOK;
     return ((msgcore_t)(g_flBase + (MSGBOX_CORE_VA - IMG_BASE)))(text, flags, 3, cb);
 }
 // Someone's FL is newer than ours: loading their project or plugin state asks "This project / preset has
 // been created using a more recent version of FL Studio (|x|) than yours (|this build|)... continue?"
-// (Yes / No / Get latest version) every time. While flim loads: Yes, and say so once in flim's window.
+// (Yes / No / Get latest version) every time. While Pulp loads: Yes, and say so once in Pulp's window.
 // Recognized by our own build number in the text, whatever FL's UI language.
 static int msgbox2_detour(void *text, uint32_t flags, void *buttons, void *x, void *cb) {
     static volatile LONG told = 0;
-    if ((g_flimLoad || g_flimProjLoad) && text && g_flBuild[0] && wcsstr((const wchar_t *)text, g_flBuild)) {
+    if ((g_pulpLoad || g_pulpProjLoad) && text && g_flBuild[0] && wcsstr((const wchar_t *)text, g_flBuild)) {
         if (!InterlockedExchange(&told, 1))
             logmsg("PROJECT someone here uses a newer FL Studio than this one (%S): their changes are loaded anyway. "
                    "If something doesn't sound or open right, update FL Studio.", g_flBuild);
@@ -5155,7 +5155,7 @@ static void do_patop(const QItem *it) {
 // drops ops on keys someone else holds). While someone else holds it, a local change is
 // reverted to the last agreed state and FL's hint bar says who is editing. A lock is released
 // ULOCK_IDLE_MS after its owner's last change (plugin locks: the owner's own setting, g_plugLockMs,
-// 1-10 s in flim's window). Params keep their own per-param locks.
+// 1-10 s in Pulp's window). Params keep their own per-param locks.
 #define ULOCK_MAX      4096
 #define ULOCK_IDLE_MS  2000
 #define HINT_EVERY_MS  1500
@@ -5697,7 +5697,7 @@ static void do_hint(const QItem *it) {
 // ---- where everyone is working ----
 // Each client tells the others which FL window it last clicked or typed in (its caption, e.g.
 // "Piano roll - Kick · Pattern 3", "Mixer - Insert 2", a plugin's name). Shown after the status
-// text, and in full in FL's hint bar when the mouse is over the flim status.
+// text, and in full in FL's hint bar when the mouse is over the Pulp status.
 #define FOCUS_MAX     32
 #define FOCUS_POLL_MS 300
 typedef struct { char id[64]; char where[200]; } PeerFocus;
@@ -5828,7 +5828,7 @@ static void focus_summary(char *out, int cap, const char *sep) {
 typedef struct { HWND h; int L, T, W, H, hs, vs, topkey, keyh; double tpp; char *arr; } EdGeom;
 typedef struct { char id[64]; char w[4]; int p, x, y, why; DWORD at; HWND ov; char name[64]; int sx, sy; DWORD hideSince; } PeerCursor;
 static PeerCursor g_cur[FOCUS_MAX];
-static int g_curNoCover = 0;               // FLIM_CURSOR_NOCOVER=1 (tests): show arrows even where FL is covered
+static int g_curNoCover = 0;               // PULP_CURSOR_NOCOVER=1 (tests): show arrows even where FL is covered
 static int g_ncur = 0;                     // guarded by g_netTextLock
 
 // Where an editor's grid is and how it maps (any thread; FL's own fields, SEH-guarded).
@@ -5875,7 +5875,7 @@ static int cur_passthrough(HWND hw) {
     DWORD pid = 0;
     RECT r;
     if (!root) return 0;
-    if (wnd_class_is(root, "FlimCursor") || wnd_class_is(root, "FlimSel") || wnd_class_is(root, "FlimGlow")) return 1;
+    if (wnd_class_is(root, "PulpCursor") || wnd_class_is(root, "PulpSel") || wnd_class_is(root, "PulpGlow")) return 1;
     GetWindowThreadProcessId(root, &pid);
     if (pid != GetCurrentProcessId() || root == g_mainForm || !(GetWindowLongW(root, GWL_STYLE) & WS_POPUP)) return 0;
     return GetWindowRect(root, &r) && r.right - r.left < CUR_POPUP_W && r.bottom - r.top < CUR_POPUP_H;
@@ -6028,7 +6028,7 @@ static HWND cursor_window(const char *id, const char *name) {
     HWND h;
     if (!reg) {
         WNDCLASSW wc; memset(&wc, 0, sizeof(wc));
-        wc.lpfnWndProc = cursor_proc; wc.hInstance = g_hinst; wc.lpszClassName = L"FlimCursor";
+        wc.lpfnWndProc = cursor_proc; wc.hInstance = g_hinst; wc.lpszClassName = L"PulpCursor";
         RegisterClassW(&wc);
         reg = 1;
     }
@@ -6036,7 +6036,7 @@ static HWND cursor_window(const char *id, const char *name) {
     GetTextExtentPoint32W(dc, wn, (int)wcslen(wn), &ts);
     SelectObject(dc, of); DeleteObject(f);
     ReleaseDC(g_mainForm, dc);
-    h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"FlimCursor", wn, WS_POPUP,
+    h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"PulpCursor", wn, WS_POPUP,
                         0, 0, (12 + 8 + 2) * sc / 100 + ts.cx, (16 + 4) * sc / 100 + ts.cy, g_mainForm, NULL, g_hinst, NULL);
     if (!h) return NULL;
     SetLayeredWindowAttributes(h, CUR_KEY, 0, LWA_COLORKEY);
@@ -6221,11 +6221,11 @@ static HWND sel_window(SelDraw *d) {
     HWND h;
     if (!reg) {
         WNDCLASSW wc; memset(&wc, 0, sizeof(wc));
-        wc.lpfnWndProc = sel_proc; wc.hInstance = g_hinst; wc.lpszClassName = L"FlimSel";
+        wc.lpfnWndProc = sel_proc; wc.hInstance = g_hinst; wc.lpszClassName = L"PulpSel";
         RegisterClassW(&wc);
         reg = 1;
     }
-    h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"FlimSel", L"", WS_POPUP,
+    h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"PulpSel", L"", WS_POPUP,
                         0, 0, 1, 1, g_mainForm, NULL, g_hinst, NULL);
     if (!h) return NULL;
     SetLayeredWindowAttributes(h, CUR_KEY, 0, LWA_COLORKEY);
@@ -6346,14 +6346,14 @@ static void glow_class(void) {
     static int reg = 0;
     if (!reg) {
         WNDCLASSW wc; memset(&wc, 0, sizeof(wc));
-        wc.lpfnWndProc = DefWindowProcW; wc.hInstance = g_hinst; wc.lpszClassName = L"FlimGlow";
+        wc.lpfnWndProc = DefWindowProcW; wc.hInstance = g_hinst; wc.lpszClassName = L"PulpGlow";
         RegisterClassW(&wc);
         reg = 1;
     }
 }
 static HWND glow_new_window(void) {
     glow_class();
-    return CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"FlimGlow", L"",
+    return CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"PulpGlow", L"",
                            WS_POPUP, 0, 0, 1, 1, g_mainForm, NULL, g_hinst, NULL);
 }
 static int glow_live(void) { return g_netState == NET_ON && g_mainForm && !IsIconic(g_mainForm) && g_showCursors; }
@@ -6567,7 +6567,7 @@ static int fnc_new_id(unsigned char out[16]) {
 }
 
 static void fnc_scope_of(const unsigned char *notes, unsigned n, unsigned char scope[16]) {
-    uint64_t a = fnv64(notes ? notes : (const unsigned char *)"", (size_t)n * NOTE_SIZE), b = fnv_add(a ^ 0x9e3779b97f4a7c15ull, "flim-notes", 10);
+    uint64_t a = fnv64(notes ? notes : (const unsigned char *)"", (size_t)n * NOTE_SIZE), b = fnv_add(a ^ 0x9e3779b97f4a7c15ull, "pulp-notes", 10);
     memcpy(scope, &a, 8); memcpy(scope + 8, &b, 8);
 }
 
@@ -7094,7 +7094,7 @@ static void view_restore(void) {
 
 // ---------------- arrangements (the playlist's Arrangements menu) ----------------
 // Adding, cloning, deleting and renaming an arrangement weren't synced: a leader's new arrangement reached the members
-// only with the safety net's reload, and a member's was wiped by it. Now flim keeps the list of arrangement objects
+// only with the safety net's reload, and a member's was wiped by it. Now Pulp keeps the list of arrangement objects
 // (identity, like channels) and their names; one change at a time goes out as an op, replayed with FL's own functions:
 //   {"kind":"arr.ins","at":k,"n0":count before,"n":"<name>"}  InsertArrangement(k) (sub_12F9C20; a new last one:
 //                                                              AddArrangement(0, 0), sub_12F9930, without copying
@@ -7321,7 +7321,7 @@ static void do_arrop(const QItem *it) {
 // sees a crossing too, so all end up with the leader's lists). Kinds don't cross each other (a channel deleted
 // while a mixer track moved: each FL can do them in either order), except a new channel, whose automation
 // link names a mixer track. An edit with an older count is moved through the structure ops of that kind it
-// hadn't seen, which the log keeps (new number -> old). Without counts (an older flim) all of it works as before.
+// hadn't seen, which the log keeps (new number -> old). Without counts (an older Pulp) all of it works as before.
 #define SC_LOG 64
 typedef struct { LONG sc; int n; int *from; } ScEnt;        // n -1: not known (FL didn't do it as sent, a move)
 static ScEnt g_scLog[SC_N][SC_LOG];                         // per kind, by count
@@ -7859,8 +7859,8 @@ static void run_task_inner(const QItem *it) {
 // hook: destroying a plugin while a hook chain is being walked can leave a hook its GUI installed
 // (DXGI, for Direct3D editors) pointing into an unloaded DLL, and FL crashes on its next message.
 // Until that window exists (early start-up) the hook drains the queue itself.
-#define WM_FLIM_TASKS (WM_APP + 0x32)
-#define WM_FLIM_SAVEPOPUP (WM_APP + 0x33)   // the host is saving: show the popup (below)
+#define WM_PULP_TASKS (WM_APP + 0x32)
+#define WM_PULP_SAVEPOPUP (WM_APP + 0x33)   // the host is saving: show the popup (below)
 static void save_popup(void);
 static volatile LONG g_hookCalls = 0;
 
@@ -7869,7 +7869,7 @@ static volatile LONG g_hookCalls = 0;
 //  - code of some plugin is further up this stack: we were dispatched from inside its own message
 //    loop (its menu, knob drag or dialog). Replacing or deleting it now returns into freed code:
 //    FL's "Execution of address ..." crashes, with the plugin's frames on the stack.
-// Only FL itself, Windows and flim may be on the stack.
+// Only FL itself, Windows and Pulp may be on the stack.
 // Nothing at all runs while FL's own preset / project loader is mid-load (its progress display
 // lets messages through, ours included): saving or loading a plugin it is loading deadlocks
 // (Slicer 2) or reads a half-built plugin. FL counts its running loads in an int (FLLOADS_VA).
@@ -7882,7 +7882,7 @@ static int fl_presets_loading(void) {
 }
 // FL's loader lowers that count only on its normal way out. A file that isn't a preset leaves it raised for
 // good: a sample dropped on a channel (LoadPresetFile returns 8, then the drop loads it as a sample), and so
-// does an exception in the loader. flim, waiting while FL loads, then waited forever on that FL. The call is
+// does an exception in the loader. Pulp, waiting while FL loads, then waited forever on that FL. The call is
 // synchronous, so whatever it leaves above where it started is such a leak.
 static int loadpreset_call(presetfile_t fn, const wchar_t *file, int mask, void *obj, int flags) {
     int *n = NULL, at = 0, r;
@@ -7916,7 +7916,7 @@ static int module_is_plugin(HMODULE m) {
     return r;
 }
 // A mouse button held while FL is in front: the user is dragging or in a menu in FL. Held in another program
-// it says nothing about FL (it used to hold flim's queue for as long as someone dragged anything anywhere).
+// it says nothing about FL (it used to hold Pulp's queue for as long as someone dragged anything anywhere).
 static int fl_mouse_down(void) {
     DWORD pid = 0;
     HWND fg = GetForegroundWindow();
@@ -7954,7 +7954,7 @@ static void drain_queue_mainthread(void) {
         if (g_taskWnd && (fl_presets_loading() || fl_loading())) strcpy_s(why, sizeof(why), "FL is loading something");
         else if (!g_taskWnd || g_projBusy || !calls_plugins(it.type) || !main_busy(why, sizeof(why))) why[0] = 0;
         if (why[0]) {
-            if (!waitSince) { waitSince = GetTickCount(); logmsg("WAIT flim's queued changes held back: %s", why); }
+            if (!waitSince) { waitSince = GetTickCount(); logmsg("WAIT Pulp's queued changes held back: %s", why); }
             SetTimer(g_taskWnd, BUSY_TIMER, BUSY_RETRY_MS, NULL);
             break;
         }
@@ -8058,7 +8058,7 @@ static void main_stuck(DWORD forMs) {
     char line[1600];
     size_t o;
     HANDLE th = g_mainTid ? OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, g_mainTid) : NULL;
-    logmsg("STUCK FL's main thread has been in a flim task for %lu s: type %ld, unit %ld %ld/%ld (FL isn't responding)",
+    logmsg("STUCK FL's main thread has been in a Pulp task for %lu s: type %ld, unit %ld %ld/%ld (FL isn't responding)",
            forMs / 1000, g_runType, g_runUnit, g_runA, g_runB);
     if (!th) return;
     if (SuspendThread(th) != (DWORD)-1) {
@@ -8096,7 +8096,7 @@ static void main_stuck(DWORD forMs) {
 }
 
 static LRESULT CALLBACK task_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
-    if (m == WM_FLIM_TASKS) { drain_queue_mainthread(); return 0; }
+    if (m == WM_PULP_TASKS) { drain_queue_mainthread(); return 0; }
     if (m == WM_TIMER && wp == CUR_TIMER) { cursor_update(); sel_update(); glow_update(); return 0; }
     if (m == WM_TIMER && wp == BUSY_TIMER) { KillTimer(h, BUSY_TIMER); drain_queue_mainthread(); return 0; }
     if (m == WM_TIMER && wp == BACKUP_TIMER) { backup_tick(); return 0; }
@@ -8104,7 +8104,7 @@ static LRESULT CALLBACK task_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (g_isLeader && g_netState == NET_ON) ws_send("{\"t\":\"op\",\"op\":{\"kind\":\"alive\"}}");
         return 0;
     }
-    if (m == WM_FLIM_SAVEPOPUP) { save_popup(); return 0; }
+    if (m == WM_PULP_SAVEPOPUP) { save_popup(); return 0; }
     if (m == WM_COPYDATA) { gui_command((HWND)wp, (const COPYDATASTRUCT *)lp); return TRUE; }
     return DefWindowProcW(h, m, wp, lp);
 }
@@ -8115,9 +8115,9 @@ static void task_window_create(void) {
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = task_proc;
     wc.hInstance = g_hinst;
-    wc.lpszClassName = L"FlimTasks";
+    wc.lpszClassName = L"PulpTasks";
     RegisterClassW(&wc);
-    g_taskWnd = CreateWindowExW(0, L"FlimTasks", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, g_hinst, NULL);
+    g_taskWnd = CreateWindowExW(0, L"PulpTasks", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, g_hinst, NULL);
     logmsg("task window %p", (void *)g_taskWnd);
     if (g_qh != g_qt) wake_main();
 }
@@ -8125,7 +8125,7 @@ static void task_window_create(void) {
 // ---------------- the host is saving ----------------
 // While the leader's FL writes the project (Save, Save as, autosave), nobody else may change it: a
 // change made meanwhile would be missing from the saved file. The leader's engine wraps FL's
-// project writer (SAVEPROJ_VA; flim's own snapshots excluded) and tells the others "saving" /
+// project writer (SAVEPROJ_VA; Pulp's own snapshots excluded) and tells the others "saving" /
 // "saved". Meanwhile their FLs swallow clicks and key presses and show a small popup that closes by
 // itself once the save is done (or after HOSTSAVE_MAX_MS, if the leader went away mid-save).
 #define HOSTSAVE_MAX_MS   30000
@@ -8231,7 +8231,7 @@ static int loadpreset_detour(const wchar_t *file, int mask, void *obj, int flags
 static void loadpreset_detour_install(void) {
     static const unsigned char PRO[16] = { 0x55, 0x48, 0x83, 0xEC, 0x60, 0x48, 0x8B, 0xEC, 0x48, 0xC7, 0x45, 0x30, 0, 0, 0, 0 };   // push rbp; sub rsp,60h; mov rbp,rsp; mov [rbp+30h],0
     g_loadPresetOrig = (presetfile_t)detour_tramp((unsigned char *)(g_flBase + (LOADPRESET_VA - IMG_BASE)), PRO, 16, (void *)loadpreset_detour);
-    if (g_loadPresetOrig) g_loadPreset = g_loadPresetOrig;   // flim's own loads (someone else's states) aren't edits
+    if (g_loadPresetOrig) g_loadPreset = g_loadPresetOrig;   // Pulp's own loads (someone else's states) aren't edits
     else logmsg("PLUG: FL's preset loader looks different: a preset loaded here that moves no knob syncs later");
 }
 static LRESULT CALLBACK savepop_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
@@ -8265,7 +8265,7 @@ static void save_popup(void) {
     if (!cls) {
         WNDCLASSW wc;
         memset(&wc, 0, sizeof(wc));
-        wc.lpfnWndProc = savepop_proc; wc.hInstance = g_hinst; wc.lpszClassName = L"FlimSaving";
+        wc.lpfnWndProc = savepop_proc; wc.hInstance = g_hinst; wc.lpszClassName = L"PulpSaving";
         wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_WAIT);
         cls = RegisterClassW(&wc);
     }
@@ -8275,7 +8275,7 @@ static void save_popup(void) {
         w = MulDiv(380, GetDeviceCaps(sdc, LOGPIXELSX), 96); hgt = w / 6;
         ReleaseDC(NULL, sdc);
     }
-    g_savePopup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"FlimSaving", L"flim", WS_POPUP | WS_BORDER,
+    g_savePopup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"PulpSaving", L"Pulp", WS_POPUP | WS_BORDER,
                                   (f.left + f.right - w) / 2, (f.top + f.bottom - hgt) / 2, w, hgt, g_mainForm, NULL, g_hinst, NULL);
     if (!g_savePopup) return;
     ShowWindow(g_savePopup, SW_SHOWNOACTIVATE);
@@ -8291,7 +8291,7 @@ static LRESULT CALLBACK getMsgHook(int code, WPARAM wp, LPARAM lp) {
              k == WM_MOUSEWHEEL || k == WM_KEYDOWN || k == WM_SYSKEYDOWN || k == WM_CHAR) && input_held() &&
             !input_to_dialog(msg->hwnd)) {
             msg->message = WM_NULL;                       // the host is saving / the leader's project loads: never reaches FL
-            if (g_taskWnd) PostMessageW(g_taskWnd, WM_FLIM_SAVEPOPUP, 0, 0);
+            if (g_taskWnd) PostMessageW(g_taskWnd, WM_PULP_SAVEPOPUP, 0, 0);
         }
         switch (msg->message) {
         case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_KEYDOWN:
@@ -8534,8 +8534,8 @@ static void schedule_units(DWORD now) {
 #define SOLO_RESTORE_MS 800                // after an unsolo: FL's own fades back are over by then (MUTE_FADE_MS)
 // While audio runs, FL mutes a track with a short fade: the track still reads enabled until the fade
 // ends, and an unmute meanwhile changes nothing, so the fade finishes muted (FL's sub_12C1810). A
-// mute that ends up against flim's last apply this soon after it is put back, not taken for an edit.
-// Later, any change is someone's click: a mute click goes back to the value flim applied all the time.
+// mute that ends up against Pulp's last apply this soon after it is put back, not taken for an edit.
+// Later, any change is someone's click: a mute click goes back to the value Pulp applied all the time.
 #define MUTE_FADE_MS 500
 // A mute change goes out once it has read the same for MUTE_SETTLE_MS: FL's solo click mutes the track on the mouse
 // button going down and solos on it coming up (~0.2 s later), and that mute went out before the solo was seen (a
@@ -8545,7 +8545,7 @@ static void schedule_units(DWORD now) {
 static unsigned char g_mutePend[MAX_MIX];  // a track's new mute reading + 1, until it has settled
 static DWORD g_mutePendAt[MAX_MIX];        // since when it reads that
 static DWORD g_soloChangedAt;              // when solo last went on or off here
-// Playing is each person's own: flim never starts or stops FL. A tester saw someone's space key start others'
+// Playing is each person's own: Pulp never starts or stops FL. A tester saw someone's space key start others'
 // FLs "sometimes" (not reproduced): FL starting or stopping is logged with whether anyone was at the keyboard
 // and what came from the others just before, so the next time shows what did it.
 static char g_lastInKind[24];
@@ -8715,7 +8715,7 @@ static DWORD WINAPI pollThread(LPVOID p) {
                 s->echo = v;
                 LeaveCriticalSection(&g_slotLock);
                 enqueue_apply(s->id, s->applied, 2);
-                logmsg("MUTE track %u ended up %s after flim's apply: applying it again", s->id & 0xFFFFF, v ? "on" : "muted");
+                logmsg("MUTE track %u ended up %s after Pulp's apply: applying it again", s->id & 0xFFFFF, v ? "on" : "muted");
                 continue;
             }
             if (IS_MUTE_ID(s->id) && !mute_settled(s, v, now)) continue;
@@ -8910,7 +8910,7 @@ static void pend_put(uint32_t id, uint32_t v) {
 // Apply an inbound value (queued for the main thread). onlyIfDiff skips values
 // we already have (join state). Returns 1 if an apply was queued.
 static int route_inbound(uint32_t id, uint32_t v, int onlyIfDiff) {
-    if (id == MAIN_VOL_ID) return 0;                  // an older flim still sends its main volume
+    if (id == MAIN_VOL_ID) return 0;                  // an older Pulp still sends its main volume
     if (auto_target(id) && fl_playing()) return 0;    // automated: while this FL plays, its own automation drives it
     if (!add_slot(id)) { pend_put(id, v); return 0; }
     Slot *s = slot_by_id(id);
@@ -8991,7 +8991,7 @@ static int int_after(const char *p, const char *end, const char *key, int *out) 
 
 // Parse one unit object starting at p ("unit":..., ids..., "data":"..."[,"lk":"..."]). Returns
 // pointer past it, or NULL. Fields are always written in this order by unit_json_fields.
-// *lk: the sender put the unit's links in (LOAD_LINKS); an older flim doesn't.
+// *lk: the sender put the unit's links in (LOAD_LINKS); an older Pulp doesn't.
 static const char *parse_unit(const char *p, int *unit, int *a, int *b, char **path, int *lk) {
     const char *u = strstr(p, "\"unit\":\"");
     const char *d = u ? strstr(u, "\"data\":\"") : NULL, *l = NULL, *le = NULL;
@@ -9238,16 +9238,16 @@ static void digest_tick(DWORD now) {
     memset(miss, 0, sizeof(miss));
     resyncAt = now;
     logmsg("DESYNC %s differ from the leader's twice in a row: loading the leader's project", why);
-    gui_push(GUI_LOG, "flim: this FL fell out of step with the session leader; reloading the leader's project");
+    gui_push(GUI_LOG, "Pulp: this FL fell out of step with the session leader; reloading the leader's project");
     resync(why);
 }
 
-// Everyone in a session needs the same flim: ops change between builds, and one can misread or skip what
+// Everyone in a session needs the same Pulp: ops change between builds, and one can misread or skip what
 // another sends. Who joins says its version and build time ("ask":1), the others answer with theirs. (The
 // version is the push date, so two builds of one day share it.)
-// ponytail: flims older than this one say nothing, so they aren't noticed.
-#define FLIM_BUILD __DATE__ " " __TIME__
-#define HELLO_FMT "{\"t\":\"op\",\"op\":{\"kind\":\"hello\",\"ver\":\"" FLIM_VERSION "\",\"build\":\"" FLIM_BUILD "\",\"ask\":%d}}"
+// ponytail: pulps older than this one say nothing, so they aren't noticed.
+#define PULP_BUILD __DATE__ " " __TIME__
+#define HELLO_FMT "{\"t\":\"op\",\"op\":{\"kind\":\"hello\",\"ver\":\"" PULP_VERSION "\",\"build\":\"" PULP_BUILD "\",\"ask\":%d}}"
 static void json_str(const char *m, const char *key, char *out, int cap) {     // "key":"value" -> out ("" if none)
     const char *p = strstr(m, key);
     int i = 0;
@@ -9263,21 +9263,21 @@ static void on_hello(const char *m) {
     json_str(m, "\"build\":\"", build, sizeof(build));
     json_str(m, "\"from\":\"", from, sizeof(from));
     if (strstr(m, "\"ask\":1")) { char r[160]; sprintf_s(r, sizeof(r), HELLO_FMT, 0); ws_send(r); }
-    if (strcmp(ver, FLIM_VERSION) == 0 && strcmp(build, FLIM_BUILD) == 0) return;
+    if (strcmp(ver, PULP_VERSION) == 0 && strcmp(build, PULP_BUILD) == 0) return;
     for (i = 0; i < nsaid && strcmp(said[i], from) != 0; i++) {}
     if (i < nsaid) return;
     if (nsaid < 16) strcpy_s(said[nsaid++], sizeof(said[0]), from);
     peer_name(from, who, sizeof(who));
-    logmsg("NET %s runs flim %s (built %s), this is %s (built %s): some changes may not sync", who, ver, build, FLIM_VERSION, FLIM_BUILD);
-    sprintf_s(text, sizeof(text), "%s is on flim %s (built %s) and you're on %s (built %s).\n\nEveryone in a session needs "
-              "the same flim, or some changes won't reach everyone. Update to the newest one.", who, ver, build, FLIM_VERSION, FLIM_BUILD);
+    logmsg("NET %s runs Pulp %s (built %s), this is %s (built %s): some changes may not sync", who, ver, build, PULP_VERSION, PULP_BUILD);
+    sprintf_s(text, sizeof(text), "%s is on Pulp %s (built %s) and you're on %s (built %s).\n\nEveryone in a session needs "
+              "the same Pulp, or some changes won't reach everyone. Update to the newest one.", who, ver, build, PULP_VERSION, PULP_BUILD);
     gui_push(GUI_ALERT, text);
 }
 
 // ---- host controls: sync-only, the people list (give host / kick: the presence / error handlers below) ----
 // The host (or the session leader, if the host allows it) can make someone the leader, remove them, or make them
 // sync-only. The server enforces it all; this side shows it, keeps a sync-only FL's edits here (sync_only_keeps),
-// and gives the flim window the people list (GUI_PEOPLE) its host controls work on (GUI_ADMIN).
+// and gives the Pulp window the people list (GUI_PEOPLE) its host controls work on (GUI_ADMIN).
 static void locks_forget(void);
 static int in_peers(const char *m, const char *id) {       // id is among the message's peers (not its removed people)
     char pat[96];
@@ -9285,7 +9285,7 @@ static int in_peers(const char *m, const char *id) {       // id is among the me
     sprintf_s(pat, sizeof(pat), "{\"id\":\"%s\"", id);
     return p && (q = strstr(p, pat)) != NULL && (!b || q < b);
 }
-// welcome / presence: are we sync-only, and who is in the session (for the flim window).
+// welcome / presence: are we sync-only, and who is in the session (for the Pulp window).
 static void on_peers(const char *m) {
     char me[96], id[72], name[72];
     const char *p = strstr(m, "\"peers\":["), *b = strstr(m, "\"banned\":["), *q, *r;
@@ -9404,7 +9404,7 @@ static void handle_msg_body(const char *m) {    uint32_t id, v;
         int lk;
         if (parse_unit(m, &unit, &a, &b, &path, &lk) && path) enqueue_peer(T_LOAD, unit, a, b, lk ? LOAD_LINKS : 0, path);
     } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"chan.add\"")) {
-        int n0 = -1, lk;                                     // -1: an older flim (appends only)
+        int n0 = -1, lk;                                     // -1: an older Pulp (appends only)
         int_after(m, NULL, "\"n0\":", &n0);
         if (parse_unit(m, &unit, &a, &b, &path, &lk) && path) enqueue_peer(T_ADDCH, U_CH, a, 0, n0, path);
     } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"mix.struct\"")) {
@@ -9604,7 +9604,7 @@ static void handle_msg_body(const char *m) {    uint32_t id, v;
 // order of ops is kept.
 // Receiver (inbox thread): before an op that lists samples is handled, each sample is found
 // locally (same path with the same content, or any file known to have that content) or
-// downloaded into Documents\flim\samples\<hash>\; the paths in the op's data are then rewritten
+// downloaded into Documents\Pulp\samples\<hash>\; the paths in the op's data are then rewritten
 // to the local files. Later ops wait behind it, again to keep the order.
 // Samples inside plugin states (event 213, the plugin's own data) travel the same way: paths
 // are found in Image-Line's tag/length/value layout (FPC and other newer IL plugins; rewritten
@@ -9630,7 +9630,7 @@ static CRITICAL_SECTION g_sampleLock, g_outLock, g_inLock;                      
 static NetUrl  g_blobUrl;
 static char    g_blobKey[65];                                // sha256 hex of the server password
 static volatile LONG g_blobOn = 0;
-static int     g_noLocal = 0;                                // FLIM_SAMPLE_NOLOCAL=1 (tests): ignore local copies
+static int     g_noLocal = 0;                                // PULP_SAMPLE_NOLOCAL=1 (tests): ignore local copies
 static OutItem *g_outHead, *g_outTail;
 static int     g_outBusy;
 static InItem  *g_inHead, *g_inTail;
@@ -10346,12 +10346,12 @@ static void tlv_rewrite(const unsigned char *v, size_t a, size_t b, int depth, R
 static void samples_dir(wchar_t *out, int cap);
 // A local name for `to` that is exactly `len` characters long (plain paths in plugin data
 // keep their length): <dir>\<folder>\<name>, a hard link (or copy) of the file, where dir is the
-// song folder `to` is in when the name fits there, else flim's samples folder (a shorter path).
+// song folder `to` is in when the name fits there, else Pulp's samples folder (a shorter path).
 static int alias_in(const wchar_t *dir, const wchar_t *to, size_t len, wchar_t *out, int cap);
 static int alias_path(const wchar_t *to, size_t len, wchar_t *out, int cap) {
     wchar_t dir[MAX_PATH], proj[MAX_PATH];
     const wchar_t *sl = wcsrchr(to, L'\\');
-    flimcfg_projects_dir(proj, MAX_PATH);
+    pulpcfg_projects_dir(proj, MAX_PATH);
     if (sl && _wcsnicmp(to, proj, wcslen(proj)) == 0 && to[wcslen(proj)] == L'\\' && (size_t)(sl - to) < MAX_PATH) {
         wcsncpy_s(dir, MAX_PATH, to, (size_t)(sl - to));
         if (alias_in(dir, to, len, out, cap)) return 1;
@@ -10517,7 +10517,7 @@ static void samples_rewrite(unsigned char **d, size_t *n) {
     *n = c.n;
 }
 
-// The shared folder (flimcfg_shared_dir; the "shared folder" section): p (expanded) is in it.
+// The shared folder (pulpcfg_shared_dir; the "shared folder" section): p (expanded) is in it.
 static wchar_t g_shRoot[MAX_PATH];
 static int in_shared(const wchar_t *p) {
     size_t n = wcslen(g_shRoot), i;
@@ -10562,7 +10562,7 @@ static int temp_project_rescue(const wchar_t *cur) {
     samples_rewrite(&d, &n);
     song_of(cur, name, MAX_PATH);
     wcscat_s(name, MAX_PATH, L".flp");
-    flim_name(name, flp + 0, MAX_PATH);                       // <song>_flim_MMDD_hhmm.flp
+    pulp_name(name, flp + 0, MAX_PATH);                       // <song>_pulp_MMDD_hhmm.flp
     wcscpy_s(name, MAX_PATH, flp);
     swprintf_s(flp, MAX_PATH * 2, L"%s\\%s", dir, name);
     if (!write_file_w(flp, d, n)) { logmsg("PROJECT could not write %S", flp); free(d); return 0; }
@@ -10605,9 +10605,9 @@ static DWORD blob_http(const wchar_t *verb, const char *what, const wchar_t *up,
     while (pl && path[pl - 1] == L'/') path[--pl] = 0;
     MultiByteToWideChar(CP_UTF8, 0, what, -1, wwhat, 200);
     wcscat_s(path, 700, wwhat);
-    swprintf_s(hdr, 128, L"x-flim-key: %S\r\n", key);
-    ses = WinHttpOpen(L"flim/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!ses) ses = WinHttpOpen(L"flim/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    swprintf_s(hdr, 128, L"x-pulp-key: %S\r\n", key);
+    ses = WinHttpOpen(L"pulp/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) ses = WinHttpOpen(L"pulp/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!ses) goto out;
     WinHttpSetTimeouts(ses, 0, 15000, 120000, 120000);
     con = WinHttpConnect(ses, u.host, u.port, 0);
@@ -10901,7 +10901,7 @@ static char *samples_attach(const char *msg, const unsigned char *blob, size_t n
             FLASHWINFO fw = { sizeof(fw), g_mainForm, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0 };
             FlashWindowEx(&fw);
         }
-        if (MessageBoxW(g_mainForm, q, L"flim: send samples?", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) != IDYES) {
+        if (MessageBoxW(g_mainForm, q, L"Pulp: send samples?", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) != IDYES) {
             for (i = 0; i < ne; i++) {
                 if (!E[i].upload) continue;
                 decline(E[i].hex);
@@ -11050,8 +11050,8 @@ static DWORD WINAPI outThread(LPVOID p) {
 }
 
 // ---- receiver ----
-static void samples_dir(wchar_t *out, int cap) {         // flim's own: aliases, samples without a song
-    flimcfg_flim_dir(out, cap);
+static void samples_dir(wchar_t *out, int cap) {         // Pulp's own: aliases, samples without a song
+    pulpcfg_pulp_dir(out, cap);
     wcscat_s(out, cap, L"\\samples");
 }
 
@@ -11352,7 +11352,7 @@ static void samples_resolve(const char *m) {
 // ---- project zips: song zips (member) and backups ----
 // A portable copy of a project: the .flp (named flpName in the zip) and every sample it uses,
 // flat, like FL's zipped loop packages; samples that are still placeholders are left out (FL then
-// reports them missing). Writer: common/flim_zip.h. Returns flim_zip's count (or -1).
+// reports them missing). Writer: common/pulp_zip.h. Returns pulp_zip's count (or -1).
 static int zip_project(const wchar_t *flp, const unsigned char *d, size_t dn, const wchar_t *flpName, const wchar_t *zip, int *left) {
     PathList L;
     wchar_t **src, **nm, full[SAMPLE_PATH_MAX];
@@ -11384,7 +11384,7 @@ static int zip_project(const wchar_t *flp, const unsigned char *d, size_t dn, co
         n++;
     }
     pathlist_free(&L);
-    r = flim_zip(zip, n, (const wchar_t *const *)src, (const wchar_t *const *)nm);
+    r = pulp_zip(zip, n, (const wchar_t *const *)src, (const wchar_t *const *)nm);
     for (i = 0; i < n; i++) { free(src[i]); free(nm[i]); }
     free(src); free(nm);
     return r;
@@ -11424,7 +11424,7 @@ static void zip_song_async(const wchar_t *flp) {
 }
 
 // ---------------- project backups ----------------
-// Every backup_min minutes (flim.ini, set in flim's window; 0 = off), if the project changed since
+// Every backup_min minutes (pulp.ini, set in Pulp's window; 0 = off), if the project changed since
 // the last one: <song folder>\Backups\<song> <yyyy-mm-dd hhmmss>.zip, a project zip (above) of a
 // snapshot (FL's own project writer, as for joins: the open project and its name are untouched).
 // The newest BACKUP_KEEP per song stay.
@@ -11495,7 +11495,7 @@ static void backup_tick(void) {
     }
 }
 static void backup_setting(void) {
-    int on, m = flimcfg_backup_min(&on);
+    int on, m = pulpcfg_backup_min(&on);
     g_backupMin = on ? m : 0;
 }
 
@@ -11573,17 +11573,17 @@ static void samples_disconnected(void) {
 }
 
 // ---------------- shared folder ----------------
-// One folder with the same path on every PC (flimcfg_shared_dir: normally C:\Users\Public\Documents\flim\
+// One folder with the same path on every PC (pulpcfg_shared_dir: normally C:\Users\Public\Documents\Pulp\
 // Shared) whose files are the same for everyone in the session. A plugin that loads a sample from there
-// finds it on every PC: the path in its state is right everywhere, so flim never rewrites it (in_shared:
+// finds it on every PC: the path in its state is right everywhere, so Pulp never rewrites it (in_shared:
 // samples_resolve leaves those paths alone, the file comes through here). That works for any plugin,
-// whatever it does with its state (Serum 2 and Kontakt compress theirs, so flim can't see their samples).
+// whatever it does with its state (Serum 2 and Kontakt compress theirs, so Pulp can't see their samples).
 // Versions decide which content a path has, not file times (a copied file keeps its old time, and clocks
 // differ): a change made here gets max(its version, the highest anyone sent) + 1 and goes out; a higher
 // version from someone replaces ours; the same version with other content (two changes at once) goes to
 // the higher hash. A version only this PC had is kept in <root>\..\Shared backups\<time>\ before it is
 // replaced. A file deleted here stays deleted: only a newer version brings it back (deletes don't sync).
-// The table survives restarts: %APPDATA%\flim\shared-<root hash>.tsv.
+// The table survives restarts: %APPDATA%\Pulp\shared-<root hash>.tsv.
 //   {"t":"op","op":{"kind":"shared.files","full":0|1|2[,"root":"<b64 UTF-16>"],"f":[{"r":"<b64 UTF-16 path
 //    in the folder>","h":"<sha256>","s":<bytes>,"v":<version>},...]}}
 // full 1: everything we have, when we join; everyone answers with full 2 (not answered). Changes go out
@@ -11627,11 +11627,11 @@ static struct { int busy, done; LONG gen; ShJob j; DWORD status; } g_shDl;   // 
 
 static uint64_t ft_ms(FILETIME f) { return (((uint64_t)f.dwHighDateTime << 32) | f.dwLowDateTime) / 10000; }
 
-// Names flim's own and other programs' unfinished files have, and Windows' folder files: never shared.
+// Names Pulp's own and other programs' unfinished files have, and Windows' folder files: never shared.
 static int sh_skip_name(const wchar_t *nm) {
     static const wchar_t *const END[] = { L".part", L".crdownload", L".tmp", L".partial", L".download" };
     size_t n = wcslen(nm), i, k;
-    if (!_wcsnicmp(nm, L"~flim-", 6) || !wcsncmp(nm, L"~$", 2) || !_wcsicmp(nm, L"desktop.ini") || !_wcsicmp(nm, L"thumbs.db")) return 1;
+    if (!_wcsnicmp(nm, L"~pulp-", 6) || !wcsncmp(nm, L"~$", 2) || !_wcsicmp(nm, L"desktop.ini") || !_wcsicmp(nm, L"thumbs.db")) return 1;
     for (i = 0; i < sizeof(END) / sizeof(END[0]); i++) { k = wcslen(END[i]); if (n > k && !_wcsicmp(nm + n - k, END[i])) return 1; }
     return 0;
 }
@@ -11694,7 +11694,7 @@ static int sh_no_links(const wchar_t *p) {
 }
 static void sh_part(const wchar_t *full, const char *hex, wchar_t *out, int cap) {   // its download, next to it
     const wchar_t *b = base_name(full);
-    _snwprintf_s(out, cap, _TRUNCATE, L"%.*s~flim-%.16S.part", (int)(b - full), full, hex);
+    _snwprintf_s(out, cap, _TRUNCATE, L"%.*s~pulp-%.16S.part", (int)(b - full), full, hex);
 }
 static int sh_find(const wchar_t *rel) {      // (scans and lists go in the same order: try after the last hit first)
     int i, k;
@@ -11794,7 +11794,7 @@ static void sh_scan_dir(const wchar_t *dir, const wchar_t *rel0, int *count, int
             continue;
         }
         if (sh_skip_name(nm)) {
-            if (first && !_wcsnicmp(nm, L"~flim-", 6)) DeleteFileW(full);   // a download a crash left behind
+            if (first && !_wcsnicmp(nm, L"~pulp-", 6)) DeleteFileW(full);   // a download a crash left behind
             continue;
         }
         if (wcslen(rel) > SH_REL_MAX || !sh_target(rel, pat, MAX_PATH)) { sh_warn(rel, "its path is too long"); continue; }
@@ -11952,7 +11952,7 @@ static void sh_manifest(const char *m) {
             if (b && bn / 2 <= SH_REL_MAX) { memcpy(rel, b, bn / 2 * 2); rel[bn / 2] = 0; }
             free(b);
             if (!rel[0] || wcslen(rel) != bn / 2 || !sh_rel_ok(rel) || size > SAMPLE_MAX_BYTES || !v || !sh_target(rel, full_, MAX_PATH)) {
-                logmsg("SHFILE %s's file \"%S\" isn't a name flim takes into the shared folder: skipped", who, rel);
+                logmsg("SHFILE %s's file \"%S\" isn't a name Pulp takes into the shared folder: skipped", who, rel);
             } else {
                 f = sh_entry(rel);
                 if (v > f->seen) { f->seen = v; g_shSave = 1; }
@@ -12249,7 +12249,7 @@ static DWORD WINAPI shThread(LPVOID p) {
         wchar_t d[MAX_PATH], low[MAX_PATH], *slash;
         DWORD a;
         size_t i;
-        flimcfg_shared_dir(d, MAX_PATH);
+        pulpcfg_shared_dir(d, MAX_PATH);
         a = GetFileAttributesW(d);
         if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT)) {
             logmsg("SHARED %S is a link: the shared folder is off (make it a real folder)", d);
@@ -12260,8 +12260,8 @@ static DWORD WINAPI shThread(LPVOID p) {
         if (slash) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - g_shBackups), L"Shared backups");
         for (i = 0; d[i]; i++) low[i] = towlower(d[i]);
         low[i] = 0;
-        if (!flim_appdata(g_shTable, MAX_PATH)) return 0;
-        swprintf_s(g_shTable + wcslen(g_shTable), MAX_PATH - wcslen(g_shTable), L"\\flim\\shared-%08llx.tsv",
+        if (!pulp_appdata(g_shTable, MAX_PATH)) return 0;
+        swprintf_s(g_shTable + wcslen(g_shTable), MAX_PATH - wcslen(g_shTable), L"\\Pulp\\shared-%08llx.tsv",
                    (unsigned long long)(fnv64((const unsigned char *)low, i * 2) & 0xffffffffull));
         wcscpy_s(g_shRoot, MAX_PATH, d);                    // in_shared from here on
         sh_load();
@@ -12441,7 +12441,7 @@ done:
 static void net_connect(const char *url, const char *pw) {
     NetReq *r;
     HANDLE th;
-    if (g_syncOff[0]) { net_status(NET_ERR, "Sync is off: flim doesn't know this FL Studio (%S) yet", g_flBuild); return; }
+    if (g_syncOff[0]) { net_status(NET_ERR, "Sync is off: Pulp doesn't know this FL Studio (%S) yet", g_flBuild); return; }
     r = (NetReq *)calloc(1, sizeof(NetReq));
     r->gen = InterlockedIncrement(&g_netGen);
     strncpy_s(r->url, sizeof(r->url), url, _TRUNCATE);
@@ -12474,8 +12474,8 @@ static void net_disconnect(void) {
 // ---------------- splash ----------------
 // FL draws its startup fruit from <FL>\Artwork\Skins\Default\Title.png (read with CreateFileW
 // right after TApplication is created). In this process only, that open is redirected to the
-// bean (IDR_SPLASH, written to %TEMP%\flim\<pid>\splash.png). The file on disk is untouched,
-// so FL started without flim keeps its own fruit. kernel32!CreateFileW is a "jmp [rip+x]" stub
+// orange (IDR_SPLASH, written to %TEMP%\Pulp\<pid>\splash.png). The file on disk is untouched,
+// so FL started without Pulp keeps its own fruit. kernel32!CreateFileW is a "jmp [rip+x]" stub
 // into kernelbase: we swap the stub's pointer slot (data, not code). It must be in place
 // before FL's main thread runs, so it is installed from DllMain (the launcher resumes FL only
 // once LoadLibrary has returned).
@@ -12493,7 +12493,7 @@ static int splash_write(void) {
     HANDLE f;
     if (!data || !n) return 0;
     GetTempPathW(MAX_PATH, dir);
-    wcscat_s(dir, MAX_PATH, L"flim");
+    wcscat_s(dir, MAX_PATH, L"Pulp");
     CreateDirectoryW(dir, NULL);
     swprintf_s(dir + wcslen(dir), MAX_PATH - wcslen(dir), L"\\%lu", GetCurrentProcessId());
     CreateDirectoryW(dir, NULL);
@@ -12542,8 +12542,8 @@ static void splash_hook_install(void) {
 // ---------------- FL addresses ----------------
 // At start every signature of fl_addrs.h (client/dev/flsigs.py; FL2026-internals.md "Signatures") is
 // looked up in FLEngine_x64.dll's .text. All found exactly once: the addresses come from there. Any
-// missing or ambiguous: FL FLIM_FL_BUILD keeps the table's own VAs; any other build runs with sync
-// off (FL untouched, flim.exe's window says why). Struct offsets and vmt slots can't be found that
+// missing or ambiguous: FL PULP_FL_BUILD keeps the table's own VAs; any other build runs with sync
+// off (FL untouched, pulp.exe's window says why). Struct offsets and vmt slots can't be found that
 // way: fl_sanity checks the ones it can once FL has settled.
 static const struct { const char *name; int off, nx; const char *pat; } FL_SIGS[FA_N] = {
 #define FLA(n, va, off, nx, pat) { #n, off, nx, pat },
@@ -12588,7 +12588,7 @@ static int fl_addrs_resolve(void) {
     GetModuleFileNameW((HMODULE)g_flBase, path, MAX_PATH);
     file_version(path, v);
     swprintf_s(g_flBuild, 32, L"%u.%u.%u.%u", v[0], v[1], v[2], v[3]);
-    ours = wcscmp(g_flBuild, FLIM_FL_BUILD) == 0;
+    ours = wcscmp(g_flBuild, PULP_FL_BUILD) == 0;
     for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
         if (memcmp(sh[i].Name, ".text", 6) == 0) { g_flText = (unsigned char *)g_flBase + sh[i].VirtualAddress; g_flTextN = sh[i].Misc.VirtualSize; }
     for (i = 0; i < FA_N; i++) {
@@ -12609,7 +12609,7 @@ static int fl_addrs_resolve(void) {
         got[i] = (uint32_t)rva + IMG_BASE;
         if (ours && got[i] != g_va[i]) {
             differ++;
-            logmsg("FL addresses: %s found at %#x, but FL %S's table says %#x", FL_SIGS[i].name, got[i], FLIM_FL_BUILD, g_va[i]);
+            logmsg("FL addresses: %s found at %#x, but FL %S's table says %#x", FL_SIGS[i].name, got[i], PULP_FL_BUILD, g_va[i]);
         }
     }
     if (!nbad && !differ) {
@@ -12619,8 +12619,8 @@ static int fl_addrs_resolve(void) {
         return 1;
     }
     if (nbad) logmsg("FL addresses: FL %S, %d of %d signatures failed: %s", g_flBuild, nbad, FA_N, bad);
-    if (ours) { logmsg("FL addresses: using FL %S's own table", FLIM_FL_BUILD); return 1; }
-    sprintf_s(g_syncOff, sizeof(g_syncOff), "%d of FL's %d functions and globals flim uses were not found: %s", nbad, FA_N, bad);
+    if (ours) { logmsg("FL addresses: using FL %S's own table", PULP_FL_BUILD); return 1; }
+    sprintf_s(g_syncOff, sizeof(g_syncOff), "%d of FL's %d functions and globals Pulp uses were not found: %s", nbad, FA_N, bad);
     return 0;
 }
 
@@ -12659,7 +12659,7 @@ static int sane_clips(void) {
     char *a = arr_clips(0);
     return !a || *(uint32_t *)(a + 0x10) == CLIP_SIZE;
 }
-static int sane_project(void) {        // the vmt slots flim calls / hooks
+static int sane_project(void) {        // the vmt slots Pulp calls / hooks
     void **vmt = *(void ***)fl_project();
     int k;
     if (!fl_text_has(vmt[FLPROJ_LOAD_SLOT])) return 0;
@@ -12679,17 +12679,17 @@ static int fl_sanity(char *bad, int cap) {
     return n;
 }
 
-// Sync off: FL runs untouched; only our task window lives (on this thread), so flim.exe's window gets
+// Sync off: FL runs untouched; only our task window lives (on this thread), so pulp.exe's window gets
 // the reason and its Connect is answered (net_connect refuses).
 static void sync_off_idle(void) {
     char a[1400];
     MSG m;
     logmsg("SYNC OFF: %s", g_syncOff);
     task_window_create();
-    net_status(NET_ERR, "Sync is off: flim doesn't know this FL Studio (%S) yet", g_flBuild);
-    sprintf_s(a, sizeof(a), "flim can't sync with this FL Studio (version %S), so nothing is shared: %s.\n\n"
-              "FL itself works normally. A flim update for this FL version is needed (flim was made for FL %S).",
-              g_flBuild, g_syncOff, FLIM_FL_BUILD);
+    net_status(NET_ERR, "Sync is off: Pulp doesn't know this FL Studio (%S) yet", g_flBuild);
+    sprintf_s(a, sizeof(a), "Pulp can't sync with this FL Studio (version %S), so nothing is shared: %s.\n\n"
+              "FL itself works normally. A Pulp update for this FL version is needed (Pulp was made for FL %S).",
+              g_flBuild, g_syncOff, PULP_FL_BUILD);
     gui_push(GUI_ALERT, a);
     while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
 }
@@ -12698,7 +12698,7 @@ static void sync_off_idle(void) {
 static DWORD WINAPI engineMain(LPVOID p) {
     (void)p;
     srand(GetTickCount() ^ GetCurrentProcessId());
-    logmsg("=== flim v." FLIM_VERSION " - engine v4.7 (connect button + wss; params + plugin state + channels + native move + fx clear + notes + project files + playlist clips + unit locks + names/colors/routing + plugin locks + samples + markers/time signature + pattern markers/time signatures + pattern ops + plugin samples + focus + tempo/EQ/slot mix + per-channel/per-track locks + sample placeholders + plugin window checks + joined song folder/zip + mixer track insert/delete) loaded ===");
+    logmsg("=== Pulp v." PULP_VERSION " - engine v4.7 (connect button + wss; params + plugin state + channels + native move + fx clear + notes + project files + playlist clips + unit locks + names/colors/routing + plugin locks + samples + markers/time signature + pattern markers/time signatures + pattern ops + plugin samples + focus + tempo/EQ/slot mix + per-channel/per-track locks + sample placeholders + plugin window checks + joined song folder/zip + mixer track insert/delete) loaded ===");
 
     HMODULE fl = NULL;
     int tries;
@@ -12725,7 +12725,7 @@ static DWORD WINAPI engineMain(LPVOID p) {
 
     // per-process scratch dir for plugin state files
     GetTempPathA(MAX_PATH, g_tmpDir);
-    strcat_s(g_tmpDir, MAX_PATH, "flim");
+    strcat_s(g_tmpDir, MAX_PATH, "Pulp");
     CreateDirectoryA(g_tmpDir, NULL);
     sprintf_s(g_tmpDir + strlen(g_tmpDir), MAX_PATH - strlen(g_tmpDir), "\\%lu", GetCurrentProcessId());
     CreateDirectoryA(g_tmpDir, NULL);
@@ -12770,9 +12770,9 @@ static DWORD WINAPI engineMain(LPVOID p) {
         {
             char bad[200];
             if (!fl_sanity(bad, sizeof(bad))) logmsg("FL sanity checks passed");
-            else if (wcscmp(g_flBuild, FLIM_FL_BUILD) == 0) logmsg("FL sanity checks failed: %s (FL %S's own build: carrying on)", bad, g_flBuild);
+            else if (wcscmp(g_flBuild, PULP_FL_BUILD) == 0) logmsg("FL sanity checks failed: %s (FL %S's own build: carrying on)", bad, g_flBuild);
             else {
-                sprintf_s(g_syncOff, sizeof(g_syncOff), "FL's data doesn't look the way flim expects (%s)", bad);
+                sprintf_s(g_syncOff, sizeof(g_syncOff), "FL's data doesn't look the way Pulp expects (%s)", bad);
                 UnhookWindowsHookEx(g_hook);
                 UnhookWindowsHookEx(g_hookCwp);
                 sync_off_idle();
@@ -12789,41 +12789,41 @@ static DWORD WINAPI engineMain(LPVOID p) {
         PostMessageW(g_mainWnd, WM_NULL, 0, 0);
     }
 
-    {   // who we are: flim.ini name (flim.exe's setup), FLIM_NAME overrides (dev: two FLs on one PC)
-        wchar_t w[128], clean[FLIM_NAME_MAX + 1];
+    {   // who we are: pulp.ini name (pulp.exe's setup), PULP_NAME overrides (dev: two FLs on one PC)
+        wchar_t w[128], clean[PULP_NAME_MAX + 1];
         char env[600], pw[256] = "";
-        if (GetEnvironmentVariableW(L"FLIM_NAME", w, 128) == 0) flimcfg_get(L"name", w, 128);
-        if (flim_sanitize_name(w, clean, FLIM_NAME_MAX + 1))
+        if (GetEnvironmentVariableW(L"PULP_NAME", w, 128) == 0) pulpcfg_get(L"name", w, 128);
+        if (pulp_sanitize_name(w, clean, PULP_NAME_MAX + 1))
             WideCharToMultiByte(CP_UTF8, 0, clean, -1, g_myName, sizeof(g_myName), NULL, NULL);
         else sprintf_s(g_myName, sizeof(g_myName), "FL-%lu", GetCurrentProcessId());
-        if (GetEnvironmentVariableA("FLIM_ROOM", env, sizeof(env)) > 0) room_set(env);
-        if (GetEnvironmentVariableA("FLIM_NOTES_MODE", env, sizeof(env)) > 0) g_wantMerge = _stricmp(env, "merge") == 0;
+        if (GetEnvironmentVariableA("PULP_ROOM", env, sizeof(env)) > 0) room_set(env);
+        if (GetEnvironmentVariableA("PULP_NOTES_MODE", env, sizeof(env)) > 0) g_wantMerge = _stricmp(env, "merge") == 0;
         {
             wchar_t wr[256];
-            if (GetEnvironmentVariableW(L"FLIM_ROOM_PASSWORD", wr, 256) > 0) WideCharToMultiByte(CP_UTF8, 0, wr, -1, g_roomPw, sizeof(g_roomPw), NULL, NULL);
-            SetEnvironmentVariableW(L"FLIM_ROOM_PASSWORD", NULL);    // not left in FL's environment
+            if (GetEnvironmentVariableW(L"PULP_ROOM_PASSWORD", wr, 256) > 0) WideCharToMultiByte(CP_UTF8, 0, wr, -1, g_roomPw, sizeof(g_roomPw), NULL, NULL);
+            SetEnvironmentVariableW(L"PULP_ROOM_PASSWORD", NULL);    // not left in FL's environment
             SecureZeroMemory(wr, sizeof(wr));
         }
         sprintf_s(g_myId, sizeof(g_myId), "fl-%lu-%u", GetCurrentProcessId(), (unsigned)rand());
-        g_plugLockMs = flimcfg_lock_s() * 1000;
+        g_plugLockMs = pulpcfg_lock_s() * 1000;
         backup_setting();
-        g_logDetailed = flimcfg_log_detailed();
-        g_showCursors = flimcfg_show_cursors();
-        logmsg("I am %s (%s); not connected until flim's window connects%s", g_myName, g_myId, g_logDetailed ? " (detailed log)" : "");
+        g_logDetailed = pulpcfg_log_detailed();
+        g_showCursors = pulpcfg_show_cursors();
+        logmsg("I am %s (%s); not connected until Pulp's window connects%s", g_myName, g_myId, g_logDetailed ? " (detailed log)" : "");
 
-        // flim.exe's Join / Host (and tests): connect right away. UTF-8, like the Connect dialog.
+        // pulp.exe's Join / Host (and tests): connect right away. UTF-8, like the Connect dialog.
         {
             wchar_t wv[600];
             env[0] = 0;
-            if (GetEnvironmentVariableW(L"FLIM_AUTOCONNECT", wv, 600) > 0) WideCharToMultiByte(CP_UTF8, 0, wv, -1, env, sizeof(env), NULL, NULL);
-            else if (GetEnvironmentVariableW(L"FLIM_SERVER", wv, 600) > 0) {
+            if (GetEnvironmentVariableW(L"PULP_AUTOCONNECT", wv, 600) > 0) WideCharToMultiByte(CP_UTF8, 0, wv, -1, env, sizeof(env), NULL, NULL);
+            else if (GetEnvironmentVariableW(L"PULP_SERVER", wv, 600) > 0) {
                 char srv[400];
                 WideCharToMultiByte(CP_UTF8, 0, wv, -1, srv, sizeof(srv), NULL, NULL);
                 sprintf_s(env, sizeof(env), "ws://%s", srv);
             }
             if (env[0]) {
-                if (GetEnvironmentVariableW(L"FLIM_PASSWORD", wv, 600) > 0) WideCharToMultiByte(CP_UTF8, 0, wv, -1, pw, sizeof(pw), NULL, NULL);
-                SetEnvironmentVariableW(L"FLIM_PASSWORD", NULL);    // not left in FL's environment
+                if (GetEnvironmentVariableW(L"PULP_PASSWORD", wv, 600) > 0) WideCharToMultiByte(CP_UTF8, 0, wv, -1, pw, sizeof(pw), NULL, NULL);
+                SetEnvironmentVariableW(L"PULP_PASSWORD", NULL);    // not left in FL's environment
                 SecureZeroMemory(wv, sizeof(wv));
                 net_connect(env, pw);
                 SecureZeroMemory(pw, sizeof(pw));
@@ -12835,10 +12835,10 @@ static DWORD WINAPI engineMain(LPVOID p) {
     for (;;) Sleep(INFINITE);
 }
 
-// ---------------- crash dump (always; FLIM_CRASHDUMP=0 turns it off) ----------------
+// ---------------- crash dump (always; PULP_CRASHDUMP=0 turns it off) ----------------
 // The first access violation at an address outside every loaded module (code that was unloaded,
-// e.g. a plugin's DLL) writes %TEMP%\flim_crash_<pid>.dmp, then lets the exception go on as usual.
-// flim.exe puts it in the crash report when FL ends (launcher: crash_collect).
+// e.g. a plugin's DLL) writes %TEMP%\pulp_crash_<pid>.dmp, then lets the exception go on as usual.
+// pulp.exe puts it in the crash report when FL ends (launcher: crash_collect).
 typedef BOOL (WINAPI *minidump_t)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION, void *, void *);
 static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     static volatile LONG done = 0;
@@ -12853,7 +12853,7 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     if (InterlockedExchange(&done, 1)) return EXCEPTION_CONTINUE_SEARCH;
     dump = (minidump_t)GetProcAddress(LoadLibraryW(L"dbghelp.dll"), "MiniDumpWriteDump");
     GetTempPathW(MAX_PATH, path);
-    swprintf_s(path + wcslen(path), MAX_PATH - wcslen(path), L"flim_crash_%lu.dmp", GetCurrentProcessId());
+    swprintf_s(path + wcslen(path), MAX_PATH - wcslen(path), L"pulp_crash_%lu.dmp", GetCurrentProcessId());
     f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     mx.ThreadId = GetCurrentThreadId(); mx.ExceptionPointers = ep; mx.ClientPointers = FALSE;
     if (dump && f != INVALID_HANDLE_VALUE)
@@ -12887,18 +12887,18 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
         g_inEvt = CreateEventW(NULL, FALSE, FALSE, NULL);
         g_upEvt = CreateEventW(NULL, FALSE, FALSE, NULL);
         g_dnEvt = CreateEventW(NULL, FALSE, FALSE, NULL);
-        {   // flim.exe's window, which shows our status and log
+        {   // pulp.exe's window, which shows our status and log
             wchar_t gv[32];
-            if (GetEnvironmentVariableW(L"FLIM_GUI", gv, 32) > 0) g_gui = (HWND)(uintptr_t)wcstoull(gv, NULL, 16);
-            SetEnvironmentVariableW(L"FLIM_GUI", NULL);
+            if (GetEnvironmentVariableW(L"PULP_GUI", gv, 32) > 0) g_gui = (HWND)(uintptr_t)wcstoull(gv, NULL, 16);
+            SetEnvironmentVariableW(L"PULP_GUI", NULL);
             g_guiEvt = CreateEventW(NULL, FALSE, FALSE, NULL);
             CreateThread(NULL, 0, guiThread, NULL, 0, NULL);
         }
         {
             char v[8];
-            g_noLocal = GetEnvironmentVariableA("FLIM_SAMPLE_NOLOCAL", v, sizeof(v)) && v[0] == '1';
-            g_curNoCover = GetEnvironmentVariableA("FLIM_CURSOR_NOCOVER", v, sizeof(v)) && v[0] == '1';
-            if (!(GetEnvironmentVariableA("FLIM_CRASHDUMP", v, sizeof(v)) && v[0] == '0')) AddVectoredExceptionHandler(1, crash_veh);
+            g_noLocal = GetEnvironmentVariableA("PULP_SAMPLE_NOLOCAL", v, sizeof(v)) && v[0] == '1';
+            g_curNoCover = GetEnvironmentVariableA("PULP_CURSOR_NOCOVER", v, sizeof(v)) && v[0] == '1';
+            if (!(GetEnvironmentVariableA("PULP_CRASHDUMP", v, sizeof(v)) && v[0] == '0')) AddVectoredExceptionHandler(1, crash_veh);
         }
         CreateThread(NULL, 0, outThread, NULL, 0, NULL);
         CreateThread(NULL, 0, inThread, NULL, 0, NULL);
