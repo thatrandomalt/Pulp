@@ -1,5 +1,5 @@
-# Live sync checks on two FLs started by restart_test.ps1 (A = leader, B = member, FL 2026
-# 26.1.7.5654): make a change in A (or B) through FL's own functions via the probe, wait, compare.
+# Live sync checks on two FLs started by restart_test.ps1 (A = leader, B = member; FL 26.1.7 or 26.2, or
+# one of each with flrun.py): make a change in A (or B) through FL's own functions via the probe, wait, compare.
 #   python live_test.py [test ...]            (no names: all, in order; e.g. "mix_insert mix_delete")
 # PULP_TEST_VST=<.fst of a plugin to load into a mixer slot> (default: Xfer OTT from FL's plugin database).
 # PULP_TEST_URL=<host:port of the server A and B are in> (default localhost:8080): reconnects, host controls' raw client.
@@ -105,41 +105,41 @@ def t_main_volume():                                            # each person's 
     check('main volume stays local', lambda: rec_get(b, 0x40000000), lambda: before)
 
 def t_mixer_name():
-    a.call(MIXNAME, 2, a.mkstr('PulpMix'), 1)
+    a.call(F(a, MIXNAME), 2, a.mkstr('PulpMix'), 1)
     check('mixer name', lambda: mix_name(a, 2), lambda: mix_name(b, 2))
 
 def t_mixer_mute():
     for on, nm in ((0, 'mixer mute'), (1, 'mixer unmute')):          # (FL fades a mute in: both reach it a moment later)
-        a.call(0x127b9b0, 3, on)
+        a.call(F(a, 0x127b9b0), 3, on)
         check(nm, lambda: (a.r(mix_rec(a, 3) + 0x18, 1), b.r(mix_rec(b, 3) + 0x18, 1)), lambda on=on: (bytes([on]),) * 2, wait=4)
 
 def t_route():
-    mixer = a.q(a.g(0x15e22d8))
-    a.call(0x12a33c0, mixer, 4, 5, 1, 1); a.call(0x12a28f0, mixer)
+    mixer = a.q(a.g(F(a, 0x15e22d8)))
+    a.call(F(a, 0x12a33c0), mixer, 4, 5, 1, 1); a.call(F(a, 0x12a28f0), mixer)
     check('route 4->5 on', lambda: a.r(mix_rec(a, 4) + 0x394 + 5 * 8 + 4, 1), lambda: b.r(mix_rec(b, 4) + 0x394 + 5 * 8 + 4, 1))
 
 def t_steps():
-    grid = a.q(chans(a)[0] + 0x7ac)
-    pat = a.d(a.g(CURPAT))                      # A's current pattern (B's may differ: it isn't synced)
-    for pos in (0, 4, 8, 12): a.call(0x12d4140, grid, pos, 1, 1, 100)
+    grid = a.q(chans(a)[0] + CH(a, 0x7ac))
+    pat = a.d(a.g(F(a, CURPAT)))                      # A's current pattern (B's may differ: it isn't synced)
+    for pos in (0, 4, 8, 12): a.call(F(a, 0x12d4140), grid, pos, 1, 1, 100)
     check('steps -> notes (current pattern)', lambda: sorted(n[:8] for n in notes(a, pat)),
           lambda: sorted(n[:8] for n in notes(b, pat)), wait=4)
 
 def t_pattern_name():
-    a.call(0x12d0fc0, 2, a.mkstr('PulpPat'))
+    a.call(F(a, 0x12d0fc0), 2, a.mkstr('PulpPat'))
     check('pattern name', lambda: ustr(a, a.q(pat_rec(a, 2))), lambda: ustr(b, b.q(pat_rec(b, 2))))
 
 def t_timesig():
-    a.call(0x1366990, a.q(a.g(MAINFORM)), 3)
+    a.call(F(a, 0x1366990), a.q(a.g(F(a, MAINFORM))), 3)
     check('time signature', lambda: ts(a), lambda: ts(b))
 
 def t_marker():
-    a.call(0x10637c0, arr(a) + 0x21c48, 384, a.mkstr('PulpMark'), 0, 4, 4)
-    a.call(0xe53810, a.q(a.g(PLFORM)))
+    a.call(F(a, 0x10637c0), arr(a) + 0x21c48, 384, a.mkstr('PulpMark'), 0, 4, 4)
+    a.call(F(a, 0xe53810), a.q(a.g(F(a, PLFORM))))
     check('playlist marker', lambda: [m[:3] for m in marks(a)], lambda: [m[:3] for m in marks(b)])
 
 def t_add_channel():
-    a.call(0x1004230, -1, 0, 1)
+    a.call(F(a, 0x1004230), -1, 0, 1)
     check('channel added', lambda: len(chans(a)), lambda: len(chans(b)), wait=8)
     check('channel names', lambda: chan_names(a), lambda: chan_names(b), wait=4)
 
@@ -155,7 +155,7 @@ def t_clip():
     for pos, trk in ((0, 499), (768, 498)):                     # pattern 1 (0x5000 + 1), 384 ticks long
         a.w(rec, struct.pack('<IIIH', pos, 0x5000 + 1, 384, trk))
         a.call(va(a, a.q(vmt + 8)), ca, rec)
-    a.call(0xe39560, a.q(a.g(PLFORM)))
+    a.call(F(a, 0xe39560), a.q(a.g(F(a, PLFORM))))
     check('playlist clips', lambda: sorted(r[:16] for r in clips(a)[1]), lambda: sorted(r[:16] for r in clips(b)[1]), wait=4)
 
 # A clip FL changes by itself (nobody at the keyboard: FL recomputing a stretched audio clip after the other's
@@ -182,7 +182,7 @@ def plug_state(p, t, s, tag):                                   # the slot's .fs
 
 def t_vst():
     if not os.path.exists(VST_FST): print('   (no %s: VST tests skipped)' % VST_FST); return
-    a.call(0xf54760, a.mkstr(VST_FST), 48, fx_slot(a, 1, 0), 0)
+    a.call(F(a, 0xf54760), a.mkstr(VST_FST), 48, fx_slot(a, 1, 0), 0)
     check('VST in slot', lambda: plug_state(a, 1, 0, 'a')[:64], lambda: plug_state(b, 1, 0, 'b')[:64], wait=12)   # the same plugin (the slot may have held another)
     time.sleep(1)
     sa, sb = plug_state(a, 1, 0, 'a'), plug_state(b, 1, 0, 'b')
@@ -201,7 +201,8 @@ def t_typein():
     u = ctypes.windll.user32
     def checks(pos): return [l for l in log_since(pos, A) if 'PLUGFOCUS: window' in l and ' is fx 1/0' in l]
     slot = fx_slot(a, 1, 0); show = va(a, a.q(a.q(slot) + 0xE0)); a.call(show, slot, 1); time.sleep(2)
-    win = [k for p, h, c, ti in fl.windows((A,)) for k, cc in [(h, c)] + fl.children(h) if cc == 'TPluginForm' and u.IsWindowVisible(k)]
+    ref = a.q(slot + 0xb8); form = a.q(ref + 8) if ref else 0                   # the effect's own window (FX_FORMREF,
+    win = [h for h in [a.d(form + 0x45c) if form else 0] if h and u.IsWindowVisible(h)]   # ED_HWND), not another one left open
     if not win: print('   (no plugin window: typein skipped)'); return
     pos = os.path.getsize(LOG); fl.post_click(win[0])
     check('typein: a click in the plugin window checks it', lambda: len(checks(pos)) > 0, lambda: True, wait=10)
@@ -224,7 +225,7 @@ def t_typein():
 def t_vst_remove():
     if not os.path.exists(VST_FST): return
     time.sleep(5)                                               # let the editor FL opened on load finish starting
-    a.call(0xf54760, a.mkstr(DELETE_FST), 48, fx_slot(a, 1, 0), 0)
+    a.call(F(a, 0xf54760), a.mkstr(DELETE_FST), 48, fx_slot(a, 1, 0), 0)
     check('VST removed (fx.clear)', lambda: has_plug(a, 1), lambda: has_plug(b, 1), wait=6)
 
 # Edison keeps its recording in its state: it goes out once A is done with it (window closed, FL stopped, the
@@ -237,25 +238,25 @@ def t_edison():
     show = lambda on: a.call(va(a, a.q(a.q(slot) + 0xE0)), slot, on)
     def sent(pos): return sum('PLUG sent plug.state unit=fx 1/1' in l for l in log_since(pos, A))
     def held(pos, why): return any('fx 1/1 (Edison): its state waits' in l and why in l for l in log_since(pos, A))
-    if has_plug(a, 1, 1): a.call(0xf54760, a.mkstr(DELETE_FST), 48, slot, 0); time.sleep(4)   # a new Edison, not a preset change
-    a.call(0xf54760, a.mkstr(EDISON_FSTS[0]), 48, slot, 0)
+    if has_plug(a, 1, 1): a.call(F(a, 0xf54760), a.mkstr(DELETE_FST), 48, slot, 0); time.sleep(4)   # a new Edison, not a preset change
+    a.call(F(a, 0xf54760), a.mkstr(EDISON_FSTS[0]), 48, slot, 0)
     check('edison: added: B has it at once', lambda: has_plug(b, 1, 1), lambda: 1, wait=12)
     time.sleep(3)
     for k, why in enumerate(('window is open', 'FL is playing')):
         pos = os.path.getsize(LOG)
         if k: space(A)
-        a.call(0xf54760, a.mkstr(EDISON_FSTS[1 - k]), 48, slot, 0); time.sleep(1)   # (a preset load opens its window)
+        a.call(F(a, 0xf54760), a.mkstr(EDISON_FSTS[1 - k]), 48, slot, 0); time.sleep(1)   # (a preset load opens its window)
         show(1 - k); time.sleep(6)
         check('edison: %s: nothing sent' % why, lambda: sent(pos), lambda: 0, wait=0)
         check('edison: %s: held, and says why' % why, lambda: held(pos, why), lambda: True, wait=0)
-        if k: space(A); check('edison: FL stopped', lambda: a.d(a.a(PLAYING)), lambda: 0, wait=5)
+        if k: space(A); check('edison: FL stopped', lambda: a.d(a.a(F(a, PLAYING))), lambda: 0, wait=5)
         else: show(0)
         check('edison: done: sent once', lambda: sent(pos), lambda: 1, wait=10)
-    a.call(0xf54760, a.mkstr(DELETE_FST), 48, slot, 0)
+    a.call(F(a, 0xf54760), a.mkstr(DELETE_FST), 48, slot, 0)
     check('edison: removed', lambda: has_plug(b, 1, 1), lambda: 0, wait=6)
 
 def t_patop_insert():
-    a.call(0x12d0fc0, 3, a.mkstr('P3')); time.sleep(1.5)
+    a.call(F(a, 0x12d0fc0), 3, a.mkstr('P3')); time.sleep(1.5)
     closer(A); patop(a, 0x118, 2, 0, 0, 0, 0)                   # insert before pattern 2
     time.sleep(0.5); fl.close_dialogs((A,))
     check('pattern insert', lambda: pat_names(a), lambda: pat_names(b), wait=5)
@@ -267,7 +268,7 @@ def t_patop_clone():
     check('pattern clone', lambda: pat_names(a), lambda: pat_names(b), wait=5)
 
 def t_patop_move():                                             # (pats, delta, -1): each swaps with the one delta away
-    a.call(0x12d0fc0, 2, a.mkstr('MV')); time.sleep(1.5)       # (two empty unnamed patterns swapped: no change)
+    a.call(F(a, 0x12d0fc0), 2, a.mkstr('MV')); time.sleep(1.5)       # (two empty unnamed patterns swapped: no change)
     buf = a.alloc(8); a.w(buf, struct.pack('<i', 2))
     pos = os.path.getsize(LOG)
     patop(a, 0x108, buf, 0, 2, -1 & 0xffffffffffffffff, 0)
@@ -279,8 +280,8 @@ def t_patop_split():                                            # notes on two c
     src = next((n for p in range(1, 12) for n in notes(a, p)), bytes(24))
     for ch, at in ((0, 0), (1, 96)):
         r = bytearray(src); struct.pack_into('<I', r, 0, at); struct.pack_into('<H', r, 6, ch)
-        arr = a.call(0x12d16e0, 3, 0); rec = a.alloc(24); a.w(rec, bytes(r)); a.call(va(a, a.q(a.q(arr) + 8)), arr, rec)
-    a.call(PATLENUPD, 3, 1)
+        arr = a.call(F(a, 0x12d16e0), 3, 0); rec = a.alloc(24); a.w(rec, bytes(r)); a.call(va(a, a.q(a.q(arr) + 8)), arr, rec)
+    a.call(F(a, PATLENUPD), 3, 1)
     time.sleep(2)
     buf = a.alloc(8); a.w(buf, struct.pack('<i', 3))
     pos = os.path.getsize(LOG)
@@ -332,7 +333,7 @@ def wait_reload(p):
 def chan_step(p, i, d):                                         # FL's move selected (4 up / 5 down) with only channel i
     wait_reload(p)
     for k, c in enumerate(chans(p)): p.w(c + 0x32c, bytes([k == i]))
-    p.call(0x1042800, p.q(p.g(0x15e14a0)), 4 if d < 0 else 5, p.d(p.g(0x15e3a60)), 1)
+    p.call(F(p, 0x1042800), p.q(p.g(F(p, 0x15e14a0))), 4 if d < 0 else 5, p.d(p.g(F(p, 0x15e3a60))), 1)
 def rack(p): return [(n, target(p, i)) for i, n in enumerate(chan_names(p))]
 def t_chan_wheel():
     while len(chans(a)) < 5: add_named(a, len(chans(a)), 'W%d' % len(chans(a))); time.sleep(1.5)
@@ -353,14 +354,14 @@ def pl_names(p, n=8): return [ustr(p, p.q(arr(p) + t * 0x114 + 0x24)) for t in r
 def pl_step(p, t, d):                                           # FL's move selected playlist tracks: up (-1) / down (+1)
     wait_reload(p)
     for k in range(1, 12): p.w(arr(p) + k * 0x114 + 0xe5, bytes([k == t]))   # (+0xe5: selected)
-    p.call(0x12eb580, arr(p), d & 0xffffffff, t)                # (arr, direction, track: -1 = the selected one)
+    p.call(F(p, 0x12eb580), arr(p), d & 0xffffffff, t)                # (arr, direction, track: -1 = the selected one)
 def t_pl_wheel():
-    for t in range(1, 7): a.call(0x12e60f0, arr(a), t, a.mkstr('T%d' % t), 0x404040 + t)
+    for t in range(1, 7): a.call(F(a, 0x12e60f0), arr(a), t, a.mkstr('T%d' % t), 0x404040 + t)
     ca = a.q(arr(a) + 0x14); vmt = a.q(ca); rec = a.alloc(0x58)
     a.call(va(a, a.q(vmt + 16)), ca, rec)
     for t in (2, 4):                                            # a clip on tracks 2 and 4
         a.w(rec, struct.pack('<IIIH', 96 * t, 0x5000 + 1, 384, 500 - t)); a.call(va(a, a.q(vmt + 8)), ca, rec)
-    a.call(0xe39560, a.q(a.g(PLFORM)))
+    a.call(F(a, 0xe39560), a.q(a.g(F(a, PLFORM))))
     time.sleep(3)
     pl = lambda p: (pl_names(p), sorted(r[:16] for r in clips(p)[1]))
     check('playlist before', lambda: pl(a), lambda: pl(b), wait=5)
@@ -379,15 +380,15 @@ def t_pl_wheel():
 def pl_link(p, t):
     r = arr(p) + t * 0x114; lt = p.d(r + 0xd8)
     if lt == 1: return (1, p.d(r + 0xdc))
-    if lt == 3: ids = [p.d(c + 0x794) for c in chans(p)]; i = p.d(r + 0xe0); return (3, ids.index(i) if i in ids else -1)
+    if lt == 3: ids = [p.d(c + CH(p, 0x794)) for c in chans(p)]; i = p.d(r + 0xe0); return (3, ids.index(i) if i in ids else -1)
     return (lt, -1)
 def links_pl(p): return [pl_link(p, t) for t in range(1, 9)]
 def t_pl_links():
     while len(chans(a)) < 3: add_named(a, len(chans(a)), 'L%d' % len(chans(a))); time.sleep(1.5)
-    a.call(0x12f38f0, arr(a), 3, 5)                             # track 3: audio track on insert 5
+    a.call(F(a, 0x12f38f0), arr(a), 3, 5)                             # track 3: audio track on insert 5
     check('audio track link', lambda: links_pl(a), lambda: links_pl(b), wait=5)
     r = arr(a) + 4 * 0x114                                      # track 4: instrument track of channel 1
-    a.w(r + 0xd8, struct.pack('<i', 3)); a.w(r + 0xe0, struct.pack('<i', a.d(chans(a)[1] + 0x794)))
+    a.w(r + 0xd8, struct.pack('<i', 3)); a.w(r + 0xe0, struct.pack('<i', a.d(chans(a)[1] + CH(a, 0x794))))
     check('instrument track link', lambda: links_pl(a), lambda: links_pl(b), wait=5)
     for t, d in [(5, 1), (6, 1), (7, -1)]: mix_move(a, t, d); time.sleep(0.06)   # its insert moved in a burst
     check('links after the insert moved', lambda: links_pl(a), lambda: links_pl(b), wait=6)
@@ -400,13 +401,13 @@ def t_pl_links():
     check('channel colors after the links', lambda: colors(a), lambda: colors(b), wait=4)
 
 def t_patlen():
-    a.w(pat_rec(a, 2) + 0x44, struct.pack('<i', 4 * a.d(a.g(0x15e25f8))))   # 4 beats of PPQ
-    a.call(0x12d2350, 2)
+    a.w(pat_rec(a, 2) + 0x44, struct.pack('<i', 4 * a.d(a.g(F(a, 0x15e25f8)))))   # 4 beats of PPQ
+    a.call(F(a, 0x12d2350), 2)
     check('pattern length', lambda: a.d(pat_rec(a, 2) + 0x44), lambda: b.d(pat_rec(b, 2) + 0x44), wait=4)
 
 def t_pat_timesig():
-    a.call(0x10637c0, pat_rec(a, 2) + 0x30, 0, a.mkstr('3/4'), 8, 3, 4)    # action 8 = time signature at 0
-    a.call(0x12d17a0, 2, 0); a.call(0x12d0b60, pat_rec(a, 2))
+    a.call(F(a, 0x10637c0), pat_rec(a, 2) + 0x30, 0, a.mkstr('3/4'), 8, 3, 4)    # action 8 = time signature at 0
+    a.call(F(a, 0x12d17a0), 2, 0); a.call(F(a, 0x12d0b60), pat_rec(a, 2))
     check('pattern time signature marker', lambda: [m[:2] + (m[3][:4],) for m in pmarks(a, 2)],
           lambda: [m[:2] + (m[3][:4],) for m in pmarks(b, 2)], wait=4)
 
@@ -414,8 +415,8 @@ def t_pat_timesig():
 # +0x14 / +0x18; an .flp keeps none of them). They differed between FLs, and every digest reloaded the member
 # ("markers differ", "a reload doesn't fix that"). B's are changed here: no desync, and not taken for an edit.
 def t_marker_cache():
-    if not marks(a): a.call(0x10637c0, arr(a) + 0x21c48, 384 * 8, a.mkstr('3/4'), 8, 3, 4); a.call(0xe53810, a.q(a.g(PLFORM)))
-    if not pmarks(a, 2): a.call(0x10637c0, pat_rec(a, 2) + 0x30, 0, a.mkstr('7/8'), 8, 7, 8); a.call(0x12d17a0, 2, 0); a.call(0x12d0b60, pat_rec(a, 2))
+    if not marks(a): a.call(F(a, 0x10637c0), arr(a) + 0x21c48, 384 * 8, a.mkstr('3/4'), 8, 3, 4); a.call(F(a, 0xe53810), a.q(a.g(F(a, PLFORM))))
+    if not pmarks(a, 2): a.call(F(a, 0x10637c0), pat_rec(a, 2) + 0x30, 0, a.mkstr('7/8'), 8, 7, 8); a.call(F(a, 0x12d17a0), 2, 0); a.call(F(a, 0x12d0b60), pat_rec(a, 2))
     check('marker cache: B has the markers', lambda: (len(marks(b)), len(pmarks(b, 2))), lambda: (len(marks(a)), len(pmarks(a, 2))), wait=5)
     pos = os.path.getsize(LOG)
     for lst in (b.q(arr(b) + 0x21c48), b.q(pat_rec(b, 2) + 0x30)):
@@ -425,19 +426,19 @@ def t_marker_cache():
     check('marker cache: not sent as an edit', lambda: [l for l in log_since(pos, B) if 'META sent mk' in l or 'META sent pm' in l], lambda: [], wait=0)
 
 def t_colors():
-    a.call(0x12c17e0, mix_rec(a, 2), 0x0000ff00)
+    a.call(F(a, 0x12c17e0), mix_base(a, 2), 0x0000ff00)                # (FL wants the record itself, not mix_rec)
     check('mixer color', lambda: a.d(mix_rec(a, 2) + 4), lambda: b.d(mix_rec(b, 2) + 4))
     c = chans(a)[0]; a.call(va(a, a.q(a.q(c) + 0x78)), c, 0x00ff0000)
     check('channel color', lambda: [a.d(x + 0x78) for x in chans(a)], lambda: [b.d(x + 0x78) for x in chans(b)])
 
 def t_pltrack():
-    a.call(0x12e60f0, arr(a), 3, a.mkstr('PulpTrack'), 0x000000ff)
+    a.call(F(a, 0x12e60f0), arr(a), 3, a.mkstr('PulpTrack'), 0x000000ff)
     check('playlist track name', lambda: ustr(a, a.q(arr(a) + 3 * 0x114 + 0x24)), lambda: ustr(b, b.q(arr(b) + 3 * 0x114 + 0x24)))
 
 def t_chan_order():
     cs = chans(a)
     for i, c in enumerate(cs): a.w(c + 0x32c, bytes([i == len(cs) - 1]))
-    a.call(0x1042800, a.q(a.g(0x15e14a0)), 4, a.d(a.g(0x15e3a60)), 1)   # move selected up
+    a.call(F(a, 0x1042800), a.q(a.g(F(a, 0x15e14a0))), 4, a.d(a.g(F(a, 0x15e3a60))), 1)   # move selected up
     check('channel reorder', lambda: chan_names(a), lambda: chan_names(b), wait=5)
 
 # A tester cancelled a slow project load: FL kept 1 channel of 44, Pulp sent 43 deletes and emptied the leader's
@@ -465,7 +466,7 @@ def t_mass_delete():
     while len(chans(a)) < 7: add_named(a, len(chans(a)), 'Mass%d' % len(chans(a)))
     check('mass delete: setup', lambda: len(chans(b)), lambda: len(chans(a)), wait=10)
     n = len(chans(a)); time.sleep(2); pos = os.path.getsize(LOG)
-    call_many(b, B, 0x1004a60, [(i, 0, 3) for i in range(n - 1, 0, -1)])            # all but channel 0, in one go
+    call_many(b, B, F(b, 0x1004a60), [(i, 0, 3) for i in range(n - 1, 0, -1)])            # all but channel 0, in one go
     time.sleep(4)
     check('mass delete: A keeps its channels', lambda: len(chans(a)), lambda: n, wait=0)
     check('mass delete: B took it as the project', lambda: any('gone at once' in l for l in log_since(pos, B)), lambda: True, wait=0)
@@ -478,25 +479,25 @@ def t_short_load():
     while len(chans(a)) < 7: add_named(a, len(chans(a)), 'Short%d' % len(chans(a)))
     check('short load: setup', lambda: len(chans(b)), lambda: len(chans(a)), wait=10)
     n = len(chans(a)); time.sleep(2); pos = os.path.getsize(LOG)
-    call_many(b, B, 0x1004a60, [(i, 0, 3) for i in range(n - 1, 0, -1)])
+    call_many(b, B, F(b, 0x1004a60), [(i, 0, 3) for i in range(n - 1, 0, -1)])
     t0 = time.time()
     while time.time() - t0 < 20 and not any('PROJECT opened' in l for l in log_since(pos, B)): time.sleep(0.05)
-    call_many(b, B, 0x1004a60, [(i, 0, 3) for i in range(len(chans(b)) - 1, 0, -1)])
+    call_many(b, B, F(b, 0x1004a60), [(i, 0, 3) for i in range(len(chans(b)) - 1, 0, -1)])
     check("short load: B saw it didn't load completely", lambda: any("didn't load completely" in l or 'loading it again' in l for l in log_since(pos, B)), lambda: True, wait=15)
     check("short load: B has A's channels", lambda: chan_names(b), lambda: chan_names(a), wait=30)
     check('short load: A kept its channels', lambda: len(chans(a)), lambda: n, wait=0)
 
 def t_chan_delete():
-    a.call(0x1004a60, len(chans(a)) - 1, 0, 3)
+    a.call(F(a, 0x1004a60), len(chans(a)) - 1, 0, 3)
     check('channel delete', lambda: len(chans(a)), lambda: len(chans(b)), wait=5)
 
 def t_sample():
     wav, src, dst = (os.path.join(TMP, n) for n in ('Pulp live test.wav', 'pulp_live_ch0.fst', 'pulp_live_smp.fst'))
     make_wav(wav, 220 + time.time() % 100)                      # new content each run: a real upload
-    a.call(0xf54570, a.mkstr(src), 32, chans(a)[0], 1)
+    a.call(F(a, 0xf54570), a.mkstr(src), 32, chans(a)[0], 1)
     fst_with_sample(src, dst, wav)
-    a.call(0x1004230, -1, 0, 1)
-    a.call(0xf54760, a.mkstr(dst), 32, chans(a)[-1], 0)
+    a.call(F(a, 0x1004230), -1, 0, 1)
+    a.call(F(a, 0xf54760), a.mkstr(dst), 32, chans(a)[-1], 0)
     check('channel with sample added', lambda: len(chans(a)), lambda: len(chans(b)), wait=10)
 
 # Another sample into an existing Sampler, through FL's loader (its own state with another sample path, loaded with
@@ -521,7 +522,7 @@ def t_sample_drop():
     check('another sample into a Sampler', lambda: (wav_in(a, i, 'a') == want, True), lambda: (True, wav_in(b, i, 'b') == want), wait=15)
     # LoadPresetFile can leave FL's running-loads count (FLLOADS) raised; Pulp, which waits while FL loads, then
     # held everything on that FL for good
-    check('...FL\'s load count back to 0', lambda: a.d(a.g(0x15e3908)), lambda: 0)
+    check('...FL\'s load count back to 0', lambda: a.d(a.g(F(a, 0x15e3908))), lambda: 0)
 
 # Any file a plugin loads travels: an SF2 Player with a soundfont from a user folder (B must download it:
 # restart_test.ps1 -NoLocalB). Its path is a Delphi short string in the plugin data (length byte, no end).
@@ -574,8 +575,8 @@ def t_sf2():
             f.write(open(os.path.join(fl_dir(), r'Data\Patches\Soundfonts\STR_Ensemble.sf2'), 'rb').read() + b'Pulp%f' % time.time())
         dst = os.path.join(TMP, 'pulp_live_sf2_%d.fst' % k)
         fst_with_sf2(SF2_FST, dst, sf2)
-        if k == 0: a.call(0x1004230, -1, 0, 1)            # a new channel; then the second soundfont into the same one
-        a.call(0xf54760, a.mkstr(dst), 32, chans(a)[-1], 1)
+        if k == 0: a.call(F(a, 0x1004230), -1, 0, 1)            # a new channel; then the second soundfont into the same one
+        a.call(F(a, 0xf54760), a.mkstr(dst), 32, chans(a)[-1], 1)
         want = open(sf2, 'rb').read()
         check('SF2 soundfont %s arrives' % 'AB'[k], lambda: (len(chans(a)), True),
               lambda: (len(chans(b)), sf2_in(b, -1, 'b')[1] == want), wait=20)
@@ -615,17 +616,17 @@ def routes(p, t):                                               # where track t 
     return [d for d in range(n) if r[d * 8 + 4]]
 def all_routes(p): return [routes(p, t) for t in range(mix_count(p))]
 def route_only(p, src, dst):                                    # src sends to dst only (SetRoute, no undo; RoutingChanged)
-    m = p.q(p.g(0x15e22d8))
-    for d in routes(p, src): p.call(0x12a33c0, m, src, d, 0, 0)
-    p.call(0x12a33c0, m, src, dst, 1, 0); p.call(0x12a28f0, m)
+    m = p.q(p.g(F(p, 0x15e22d8)))
+    for d in routes(p, src): p.call(F(p, 0x12a33c0), m, src, d, 0, 0)
+    p.call(F(p, 0x12a33c0), m, src, dst, 1, 0); p.call(F(p, 0x12a28f0), m)
 def mix_state(p):
     n = mix_count(p)
     return n, [mix_name(p, t) for t in range(n)], [rec_get(p, mix_id(t, 0x1fc0)) for t in range(1, n - 1)], [has_plug(p, t) for t in range(1, n - 1)], all_routes(p)
 
 def t_mix_insert():
-    a.call(MIXNAME, 3, a.mkstr('Three'), 1); a.call(MIXNAME, 4, a.mkstr('Four'), 1)
+    a.call(F(a, MIXNAME), 3, a.mkstr('Three'), 1); a.call(F(a, MIXNAME), 4, a.mkstr('Four'), 1)
     rec_set(a, mix_id(4, 0x1fc0), 4321)
-    if os.path.exists(VST_FST): a.call(0xf54760, a.mkstr(VST_FST), 48, fx_slot(a, 4, 0), 0)
+    if os.path.exists(VST_FST): a.call(F(a, 0xf54760), a.mkstr(VST_FST), 48, fx_slot(a, 4, 0), 0)
     check('mixer setup (names, volume, plugin)', lambda: mix_state(a), lambda: mix_state(b), wait=12)
     mix_insert(a, 3, 2)
     check('mixer: A inserts 2 tracks at 3', lambda: mix_state(a), lambda: mix_state(b), wait=8)
@@ -645,7 +646,7 @@ def t_mix_append():
 # known with the insert and never went out ("mixer names differ", a reload after each one).
 def t_mix_named_insert():
     pos = 5
-    mix_insert(a, pos); a.call(MIXNAME, pos, a.mkstr('Routed here'), 1)   # (in one go: before Pulp's scan sees the insert)
+    mix_insert(a, pos); a.call(F(a, MIXNAME), pos, a.mkstr('Routed here'), 1)   # (in one go: before Pulp's scan sees the insert)
     check('mixer: a new track named at once: B has the name', lambda: mix_name(b, pos), lambda: 'Routed here', wait=8)
     check('mixer: names equal', lambda: [mix_name(a, t) for t in range(mix_count(a))], lambda: [mix_name(b, t) for t in range(mix_count(b))], wait=4)
 
@@ -664,7 +665,7 @@ def t_mix_routes():
     check('routes: moved left past the track it feeds', lambda: mix_state(a), lambda: mix_state(b), wait=10)
     while mix_count(a) < 28: mix_insert(a, mix_count(a) - 1, 28 - mix_count(a))
     check('routes: 28 tracks', lambda: mix_count(a), lambda: mix_count(b), wait=10)
-    a.call(MIXNAME, 24, a.mkstr('Bus'), 1)
+    a.call(F(a, MIXNAME), 24, a.mkstr('Bus'), 1)
     for t in range(1, 23):                                      # 22 senders into the bus (a few per pass)
         route_only(a, t, 24)
         if t % 5 == 0: time.sleep(1)
@@ -681,35 +682,35 @@ def mixb(p, t, off): return p.r(mix_rec(p, t) + off, 1)[0]     # +0x18 enabled, 
 def mutes(p): return [mixb(p, t, 0x18) for t in range(mix_count(p))]
 
 def t_solo():
-    a.call(MUTE, 6, 0)                                          # (FL fades it in while its audio runs)
+    a.call(F(a, MUTE), 6, 0)                                          # (FL fades it in while its audio runs)
     check('mute 6 (shared)', lambda: (mixb(a, 6, 0x18), mixb(b, 6, 0x18)), lambda: (0, 0), wait=4)
     before = mutes(b)
-    a.call(SOLO, 3, 1, 2); time.sleep(2.5)
+    a.call(F(a, SOLO), 3, 1, 2); time.sleep(2.5)
     check('solo: A has 3 soloed', lambda: (mixb(a, 3, 0x1a), mixb(a, 4, 0x18)), lambda: (1, 0))
     check('solo: B keeps its mutes', lambda: mutes(b), lambda: before)
-    b.call(MUTE, 5, 0); b.call(MUTE, 6, 1)                      # B mutes 5 and unmutes 6 meanwhile
+    b.call(F(b, MUTE), 5, 0); b.call(F(b, MUTE), 6, 1)                      # B mutes 5 and unmutes 6 meanwhile
     check('solo: A stays soloed, keeps B\'s mutes', lambda: (mixb(a, 3, 0x1a), mixb(a, 5, 0x1c), mixb(a, 6, 0x1c)), lambda: (1, 0, 1))
-    a.call(SOLO, 3, 0, 2)
+    a.call(F(a, SOLO), 3, 0, 2)
     check('unsolo: A has the shared mutes', lambda: mutes(a), lambda: mutes(b), wait=4)
     before = mutes(b)
-    a.call(SOLO, 3, 1, 2); time.sleep(1.5); a.call(MUTE, 7, 0)  # a mute click ends FL's solo, the rest left muted
+    a.call(F(a, SOLO), 3, 1, 2); time.sleep(1.5); a.call(F(a, MUTE), 7, 0)  # a mute click ends FL's solo, the rest left muted
     time.sleep(2.5)
     check('mute ends solo: B unchanged', lambda: mutes(b), lambda: before)
     check('mute ends solo: A back to shared', lambda: mutes(a), lambda: mutes(b), wait=4)
     before = mutes(b)                                            # FL's solo click: the mute on mouse down, the solo ~0.2 s later
-    a.call(MUTE, 8, 0); time.sleep(0.2); a.call(SOLO, 3, 1, 2); time.sleep(2.5)
+    a.call(F(a, MUTE), 8, 0); time.sleep(0.2); a.call(F(a, SOLO), 3, 1, 2); time.sleep(2.5)
     check('mute just before a solo: B unchanged', lambda: mutes(b), lambda: before)
-    a.call(SOLO, 3, 0, 2)
+    a.call(F(a, SOLO), 3, 0, 2)
     check('...unsolo: A back to shared', lambda: mutes(a), lambda: mutes(b), wait=4)
     # Soloing one track after another (or re-soloing quickly): FL saves "before the solo" again from tracks its last
     # unsolo hadn't put back, so +0x1c reads other than the shared mute. That went out as everyone's mutes.
     before = mutes(b); pos = os.path.getsize(LOG)
-    a.call(SOLO, 3, 1, 2); time.sleep(0.5)
+    a.call(F(a, SOLO), 3, 1, 2); time.sleep(0.5)
     for t in (4, 5, 6): a.w(mix_rec(a, t) + 0x1c, bytes([1 - before[t]]))
     time.sleep(3)
     check('re-solo: B unchanged', lambda: mutes(b), lambda: before)
     check('re-solo: A sent no mutes', lambda: [l for l in log_since(pos, A) if 'DETECT id=0xf' in l], lambda: [], wait=0)
-    a.call(SOLO, 3, 0, 2)
+    a.call(F(a, SOLO), 3, 0, 2)
     check('...unsolo: A back to shared', lambda: mutes(a), lambda: before, wait=4)
 
 # The channel rack's solo is each person's own as well: FL's toggle turns the other channels off.
@@ -719,30 +720,30 @@ def t_chan_solo():
     while len(chans(a)) < 4: add_named(a, len(chans(a)), 'S%d' % len(chans(a))); time.sleep(1.5)
     check('channel solo: channels on both', lambda: len(chans(b)), lambda: len(chans(a)), wait=10)
     for i, c in enumerate(chans(a)):                            # (FL's solo clicks each mute button, whose REC id the
-        a.w(a.q(c + 0x7bc) + 24, struct.pack('<I', i << 16 | 7))   # channel rack gives it: 0 on channels made by ADDCH)
+        a.w(a.q(c + CH(a, 0x7bc)) + 24, struct.pack('<I', i << 16 | 7))   # channel rack gives it: 0 on channels made by ADDCH)
     rec_set(a, 3 << 16 | 7, 0)
     check('channel 3 off (shared)', lambda: (chon(a)[3], chon(b)[3]), lambda: (0, 0), wait=4)
     before = chon(b)
-    a.call(CHSOLO, chans(a)[1], 0); time.sleep(2.5)
+    a.call(F(a, CHSOLO), chans(a)[1], 0); time.sleep(2.5)
     check('channel solo: A has only 1 on', lambda: chon(a), lambda: [int(i == 1) for i in range(len(chans(a)))])
     check('channel solo: B keeps its on/off', lambda: chon(b), lambda: before, wait=3)
     rec_set(b, 2 << 16 | 7, 0); rec_set(b, 3 << 16 | 7, 1)       # B turns 2 off and 3 on meanwhile
     check('channel solo: A stays soloed', lambda: chon(a), lambda: [int(i == 1) for i in range(len(chans(a)))], wait=3)
-    a.call(CHSOLO, chans(a)[1], 0)
+    a.call(F(a, CHSOLO), chans(a)[1], 0)
     check('channel unsolo: A has the shared on/off', lambda: chon(a), lambda: chon(b), wait=4)
     check('...with B\'s changes', lambda: chon(a)[2:4], lambda: [0, 1], wait=0)
     before = chon(b)
-    a.call(CHSOLO, chans(a)[1], 0); time.sleep(2); rec_set(a, 0 << 16 | 7, 1)   # a click turning another channel on ends it
+    a.call(F(a, CHSOLO), chans(a)[1], 0); time.sleep(2); rec_set(a, 0 << 16 | 7, 1)   # a click turning another channel on ends it
     time.sleep(3)
     check('click ends channel solo: B unchanged', lambda: chon(b), lambda: before)
     check('click ends channel solo: A back to shared', lambda: chon(a), lambda: chon(b), wait=4)
     before = chon(b)                                            # the leader's project while A is soloed: no solo in it
-    a.call(CHSOLO, chans(a)[1], 0); time.sleep(2.5)
+    a.call(F(a, CHSOLO), chans(a)[1], 0); time.sleep(2.5)
     pos = os.path.getsize(LOG); engine_cmd(B, GUI_RESYNC)
     check('channel solo, B reloads: B loaded the project', lambda: any('PROJECT caught up' in l or 'PROJECT received' in l for l in log_since(pos, B)), lambda: True, wait=40)
     time.sleep(3)
     check('...with the shared on/off, not A\'s solo', lambda: chon(b), lambda: before, wait=5)
-    a.call(CHSOLO, chans(a)[1], 0)
+    a.call(F(a, CHSOLO), chans(a)[1], 0)
     check('...unsolo: the same on both', lambda: chon(a), lambda: chon(b), wait=5)
 
 # Clips naming a channel this FL doesn't have yet (its chan.add still being made ready, e.g. its sample) were
@@ -771,19 +772,19 @@ def t_mute_fast():
     t, sleep = 4, ctypes.cast(ctypes.windll.kernel32.Sleep, ctypes.c_void_p).value
     pos = os.path.getsize(LOG)
     busy = threading.Thread(target=lambda: b.call(va(b, sleep), 2500)); busy.start()   # B's main thread busy
-    time.sleep(0.3); a.call(MUTE, t, 0); time.sleep(0.5); a.call(MUTE, t, 1); busy.join()
+    time.sleep(0.3); a.call(F(a, MUTE), t, 0); time.sleep(0.5); a.call(F(a, MUTE), t, 1); busy.join()
     check('mute + unmute while B is busy', lambda: (mixb(a, t, 0x18), mixb(b, t, 0x18)), lambda: (1, 1), wait=4)
     check('...B applies only the last', lambda: sum('APPLY id=0x%08x' % (0xF0000000 | t) in l for l in log_since(pos, B)) <= 1, lambda: True)   # (none: the mute hadn't settled, MUTE_SETTLE_MS)
-    a.call(MUTE, t, 0)
+    a.call(F(a, MUTE), t, 0)
     check('mute (shared)', lambda: mixb(b, t, 0x18), lambda: 0, wait=4)
-    pos = os.path.getsize(LOG); a.call(MUTE, t, 1); t0 = time.time()
+    pos = os.path.getsize(LOG); a.call(F(a, MUTE), t, 1); t0 = time.time()
     while mixb(b, t, 0x18) != 1 and time.time() - t0 < 4: pass
     b.w(mix_rec(b, t) + 0x18, b'\x00')                          # as if FL's fade had swallowed the unmute
     check('swallowed unmute applied again', lambda: (mixb(a, t, 0x18), mixb(b, t, 0x18)), lambda: (1, 1), wait=3)
     check('...and logged', lambda: any('MUTE track %d ended up muted' % t in l for l in log_since(pos, B)), lambda: True)
-    time.sleep(1); b.call(MUTE, t, 0)                           # later, B's own mute is an edit as usual
+    time.sleep(1); b.call(F(b, MUTE), t, 0)                           # later, B's own mute is an edit as usual
     check('B mutes it afterwards', lambda: mixb(a, t, 0x18), lambda: 0, wait=4)
-    b.call(MUTE, t, 1)
+    b.call(F(b, MUTE), t, 1)
     check('B unmutes it', lambda: mixb(a, t, 0x18), lambda: 1, wait=4)
 
 # Fruity Delay 3 locked its user out: the other FL sent its state back after applying their edits.
@@ -836,7 +837,7 @@ def t_notes_bulk():
     fresh = [p for p in range(100, 999) if not a.q(pat_rec(a, p) + 0x28) and not b.q(pat_rec(b, p) + 0x28)][:10]
     rec = a.alloc(24); a.w(rec, src)
     for p in fresh:
-        arr = a.call(0x12d16e0, p, 0); a.call(va(a, a.q(a.q(arr) + 8)), arr, rec); time.sleep(0.4)
+        arr = a.call(F(a, 0x12d16e0), p, 0); a.call(va(a, a.q(a.q(arr) + 8)), arr, rec); time.sleep(0.4)
     check('notes in 10 patterns', lambda: [unsel(notes(a, p)) for p in fresh], lambda: [unsel(notes(b, p)) for p in fresh], wait=10)
     for p in fresh:                                             # all at once: up a semitone
         x = a.q(pat_rec(a, p) + 0x28); d = a.q(x + 8)
@@ -847,7 +848,7 @@ def t_notes_bulk():
 # (AddChannel(source + 1, ...), then the source's state copied in), undo puts deleted ones back in place.
 ADDCH, CHCOPY = 0x1004230, 0x1005590                            # AddChannel(pos or -1, select, group) -> channel; Clone's copy(src, dst, 0)
 def add_named(p, pos, name):
-    c = p.call(ADDCH, pos, 0, 0)
+    c = p.call(F(p, ADDCH), pos, 0, 0)
     p.call(va(p, p.q(p.q(c) + 0x70)), c, p.mkstr(name))
     return c
 
@@ -856,11 +857,11 @@ def t_chan_insert():
     check('channel inserted at 1', lambda: chan_names(a), lambda: chan_names(b), wait=8)
     for k, pos in enumerate((0, 3, -1)): add_named(a, pos, 'Burst%d' % k)    # faster than Pulp's 0.5 s scan
     check('3 channels inserted at once', lambda: chan_names(a), lambda: chan_names(b), wait=10)
-    a.call(0x1004a60, 2, 0, 3); add_named(a, 1, 'AfterDel')                  # a delete and an insert together
+    a.call(F(a, 0x1004a60), 2, 0, 3); add_named(a, 1, 'AfterDel')                  # a delete and an insert together
     check('delete + insert at once', lambda: chan_names(a), lambda: chan_names(b), wait=10)
     last = len(chans(a)) - 1
     rec_set(a, last << 16, 4321); time.sleep(1)                              # something for the clone to copy: volume
-    src = chans(a)[last]; c = a.call(ADDCH, 1, 0, 0); a.call(CHCOPY, src, c, 0)   # what Clone does
+    src = chans(a)[last]; c = a.call(F(a, ADDCH), 1, 0, 0); a.call(F(a, CHCOPY), src, c, 0)   # what Clone does
     check('clone into 1: names', lambda: chan_names(a), lambda: chan_names(b), wait=10)
     check('clone into 1: its volume', lambda: rec_get(a, 1 << 16), lambda: rec_get(b, 1 << 16), wait=10)
 
@@ -925,10 +926,10 @@ def t_shared():
     # B takes it for its shared folder): B leaves it as it is instead of pointing it at a downloaded copy
     pad = os.path.join(SH_B, 'pad %s.wav' % tag)
     src, dst = (os.path.join(TMP, n) for n in ('pulp_live_ch0.fst', 'pulp_live_shsmp.fst'))
-    a.call(0xf54570, a.mkstr(src), 32, chans(a)[0], 1)
+    a.call(F(a, 0xf54570), a.mkstr(src), 32, chans(a)[0], 1)
     fst_with_sample(src, dst, pad)
-    a.call(0x1004230, -1, 0, 1)
-    a.call(0xf54760, a.mkstr(dst), 32, chans(a)[-1], 0)
+    a.call(F(a, 0x1004230), -1, 0, 1)
+    a.call(F(a, 0xf54760), a.mkstr(dst), 32, chans(a)[-1], 0)
     check('shared: channel with a shared sample added', lambda: len(chans(a)), lambda: len(chans(b)), wait=10)
     check('shared: B\'s channel keeps the shared path', lambda: pad.encode('utf-16le') in chan_state_bytes(b, -1, 'b'), lambda: True, wait=10)
 
@@ -966,8 +967,8 @@ def t_pattern_length_notes():
     def plens(x):
         return sorted(struct.unpack_from('<I', r, 8)[0] for r in clips(x)[1] if struct.unpack_from('<I', r, 4)[0] >> 16 == 0x5000 + p)
     r = bytearray(src); struct.pack_into('<I', r, 0, plen(a)[0] + 2 * 384); struct.pack_into('<H', r, 6, 0)
-    arr = a.call(0x12d16e0, p, 0); rec = a.alloc(24); a.w(rec, bytes(r)); a.call(va(a, a.q(a.q(arr) + 8)), arr, rec)
-    a.call(PATLENUPD, p, 1)
+    arr = a.call(F(a, 0x12d16e0), p, 0); rec = a.alloc(24); a.w(rec, bytes(r)); a.call(va(a, a.q(a.q(arr) + 8)), arr, rec)
+    a.call(F(a, PATLENUPD), p, 1)
     check('pattern longer by notes: B\'s length', lambda: plen(a), lambda: plen(b), wait=8)
     check('pattern longer by notes: its clips', lambda: plens(a), lambda: plens(b), wait=8)
 
@@ -975,27 +976,27 @@ def t_notes_playing():
     src = next(iter(notes(a, 1)), None)
     if src is None: print('   (no notes in pattern 1: skipped)'); return
     fresh = [p for p in range(100, 999) if not a.q(pat_rec(a, p) + 0x28) and not b.q(pat_rec(b, p) + 0x28)][:20]
-    if not b.d(b.a(PLAYING)): space(B)
+    if not b.d(b.a(F(b, PLAYING))): space(B)
     time.sleep(1)
     rec = a.alloc(24); a.w(rec, src)
     for p in fresh:
-        arr = a.call(0x12d16e0, p, 0)                           # NoteArray(p, 0): A isn't playing
+        arr = a.call(F(a, 0x12d16e0), p, 0)                           # NoteArray(p, 0): A isn't playing
         a.call(va(a, a.q(a.q(arr) + 8)), arr, rec)              # vmt[1]: add the note
         time.sleep(0.15)
     check('notes into new patterns, B playing: B responds', lambda: responds(B), lambda: True, wait=15)
     check('notes into new patterns, B playing', lambda: [unsel(notes(a, p)) for p in fresh], lambda: [unsel(notes(b, p)) for p in fresh], wait=15)
-    if responds(B, 1000) and b.d(b.a(PLAYING)): space(B)
+    if responds(B, 1000) and b.d(b.a(F(b, PLAYING))): space(B)
 
 # Automation clips: FL keeps their links in one list (*LINKS -> [MIDI, internal]) of 28-byte records,
 # +8 source (the clip's channel << 16), +0x10 target. They travel with the clip's state.
 LINKS = 0x15e0a00
 def links(p):                                                   # (source, target, flags, smoothing), in FL's order
-    L = p.q(p.g(LINKS) + 8); n = p.d(L + 16); it = p.q(L + 8)
+    L = p.q(p.g(F(p, LINKS)) + 8); n = p.d(L + 16); it = p.q(L + 8)
     return [struct.unpack('<IIIIi', p.r(p.q(it + 8 * i) + 8, 20)) for i in range(n)]
 def t_auto_clip():
     target = mix_id(5, 0x1fc0)                                  # mixer track 5's volume
     n = len(chans(a))
-    a.call(0x1191a50, target, 1, 0, 1, 1)                       # FL's "Create automation clip"
+    a.call(F(a, 0x1191a50), target, 1, 0, 1, 1)                       # FL's "Create automation clip"
     check('automation clip: channel added', lambda: len(chans(b)), lambda: n + 1, wait=10)
     check('automation clip: its link reached B', lambda: links(a), lambda: links(b), wait=10)
     before = rec_get(b, target)
@@ -1006,23 +1007,23 @@ def t_auto_clip():
 def t_auto_add():                                               # another link out of a clip in the middle: B's loader
     srcs = sorted(set(l[0] for l in links(a)))                  # appends it (unsorted), Pulp sorts
     src = srcs[len(srcs) // 2]
-    r = a.call(0xf82530, 8)                                     # FL's new link record (8: internal)
+    r = a.call(F(a, 0xf82530), 8)                                     # FL's new link record (8: internal)
     a.w(r + 8, struct.pack('<IIIIi', src, 0, mix_id(6, 0x1fc0), 8, 469))
-    L = a.q(a.g(LINKS) + 8); n = a.d(L + 16)
+    L = a.q(a.g(F(a, LINKS)) + 8); n = a.d(L + 16)
     if a.d(L + 20) <= n: print('   (link list full: skipped)'); return
     a.w(a.q(L + 8) + 8 * n, struct.pack('<Q', r)); a.w(L + 16, struct.pack('<i', n + 1))
-    a.call(0xf825b0, L)                                         # FL's sort, as its own "add target link" does
+    a.call(F(a, 0xf825b0), L)                                         # FL's sort, as its own "add target link" does
     check('automation link added: reached B', lambda: links(a), lambda: links(b), wait=10)
 def t_auto_remove():
     srcs = sorted(set(l[0] for l in links(a)))
     if not srcs: print('   (no automation links: skipped)'); return
     src = srcs[min(1, len(srcs) - 1)]
-    a.call(0xf832b0, src, src | 0xffff)                         # FL's delete of a source's links
+    a.call(F(a, 0xf832b0), src, src | 0xffff)                         # FL's delete of a source's links
     check('automation links removed: gone on B too', lambda: links(a), lambda: links(b), wait=10)
 def t_auto_both():                                              # both make a clip at the same moment: the two chan.adds
     n = len(chans(a))                                           # cross; the leader keeps B's after its own (it was lost)
     go = threading.Event()
-    def mk(p, t): go.wait(); p.call(0x1191a50, t, 1, 0, 1, 1)
+    def mk(p, t): go.wait(); p.call(F(p, 0x1191a50), t, 1, 0, 1, 1)
     th = [threading.Thread(target=mk, args=(a, mix_id(7, 0x1fc0))), threading.Thread(target=mk, args=(b, mix_id(8, 0x1fc0)))]
     for t in th: t.start()
     go.set()
@@ -1037,7 +1038,7 @@ def t_auto_both():                                              # both make a cl
 def t_auto_hand():
     v3, v4 = mix_id(7, 0x1fc0), mix_id(8, 0x1fc0)
     for t in (v3, v4):
-        if t not in [l[2] for l in links(a)]: a.call(0x1191a50, t, 1, 0, 1, 1); time.sleep(2)
+        if t not in [l[2] for l in links(a)]: a.call(F(a, 0x1191a50), t, 1, 0, 1, 1); time.sleep(2)
     check('automated: links on both', lambda: links(a), lambda: links(b), wait=10)
     time.sleep(2)                                               # (a busy FL holds the background user's keys: no input meanwhile)
     rec_set(a, v3, 5000)
@@ -1045,13 +1046,13 @@ def t_auto_hand():
     rec_set(b, v4, 7000)
     check('automated, stopped: B moves it, A has it', lambda: (rec_get(a, v4), rec_get(b, v4)), lambda: (7000, 7000), wait=5)
     space(A); time.sleep(1.5)
-    check('automated: A plays', lambda: a.d(a.a(PLAYING)), lambda: 1, wait=3)
+    check('automated: A plays', lambda: a.d(a.a(F(a, PLAYING))), lambda: 1, wait=3)
     rec_set(a, v3, 9000); time.sleep(4)
     check('automated, A playing: not sent from A', lambda: rec_get(b, v3), lambda: 5000, wait=0)
     rec_set(b, v4, 3000); time.sleep(4)
     check('automated, A playing: not applied in A', lambda: rec_get(a, v4) != 3000, lambda: True, wait=0)
     space(A); time.sleep(2)
-    check('automated: A stopped', lambda: a.d(a.a(PLAYING)), lambda: 0, wait=3)
+    check('automated: A stopped', lambda: a.d(a.a(F(a, PLAYING))), lambda: 0, wait=3)
     rec_set(a, v3, 2000)
     check('automated, stopped again: A\'s move reaches B', lambda: (rec_get(a, v3), rec_get(b, v3)), lambda: (2000, 2000), wait=5)
 
@@ -1111,14 +1112,14 @@ def t_arrangements():
     # a clip edit, then a switch away at once
     c0 = arr_cur(a); ca = a.q(arr(a, c0) + 0x14); nn = a.d(ca + 0x14)
     if nn:
-        rec = a.q(ca + 8) + (nn - 1) * 0x58; a.w(rec, struct.pack('<I', a.d(rec) + 192)); a.call(0xe39560, a.q(a.g(PLFORM)))
+        rec = a.q(ca + 8) + (nn - 1) * 0x58; a.w(rec, struct.pack('<I', a.d(rec) + 192)); a.call(F(a, 0xe39560), a.q(a.g(F(a, PLFORM))))
         trk = a.r(rec + 12, 2)                                  # (its track only: the others' lengths can differ a while, FL2026-internals.md)
         a.call(V(a, 'SETARR'), 0 if c0 else 1)
         check('clip edit then a switch: it went out', lambda: sorted(r[:0x20] for r in clips(b, c0)[1] if r[12:14] == trk), lambda: sorted(r[:0x20] for r in clips(a, c0)[1] if r[12:14] == trk), wait=8)
     # B reloads the leader's project: still on its own arrangement and pattern
     b.call(V(b, 'SETARR'), 0); b.call(V(b, 'PATSELECT'), 3); a.call(V(a, 'SETARR'), 1); a.call(V(a, 'PATSELECT'), 1); time.sleep(1)
     pos = os.path.getsize(LOG)
-    call_many(b, B, 0x1004a60, [(i, 0, 3) for i in range(len(chans(b)) - 1, 0, -1)]) if len(chans(b)) > 4 else None
+    call_many(b, B, F(b, 0x1004a60), [(i, 0, 3) for i in range(len(chans(b)) - 1, 0, -1)]) if len(chans(b)) > 4 else None
     if len(chans(a)) > 4:
         check('reload: B loaded the project', lambda: any('PROJECT caught up' in l for l in log_since(pos, B)), lambda: True, wait=40)
         check("reload: B kept its own arrangement and pattern", lambda: (arr_cur(b), b.d(b.g(V(b, 'CURPAT')))), lambda: (0, 3), wait=3)
@@ -1133,11 +1134,11 @@ def t_midi_input():
     quiet['on'] = True; time.sleep(2)                           # (input_recent: 1.5 s)
     rec_set(a, t, 4321); time.sleep(3)
     check('no input: a moved knob stays FL\'s own', lambda: rec_get(b, t) != 4321, lambda: True, wait=0)
-    a.call(MIDIINCB, 0, 0x3C3, dev, 0x7F07B0, 0)                # MIM_DATA: CC 7 = 127 on channel 1
+    a.call(F(a, MIDIINCB), 0, 0x3C3, dev, 0x7F07B0, 0)                # MIM_DATA: CC 7 = 127 on channel 1
     rec_set(a, t, 6543)
     check('MIDI controller: the knob it moved syncs', lambda: rec_get(b, t), lambda: 6543, wait=5)
     time.sleep(2)
-    a.call(MIDIINCB, 0, 0x3C3, dev, 0x7F3C90, 0)                # a note (on) isn't a controller
+    a.call(F(a, MIDIINCB), 0, 0x3C3, dev, 0x7F3C90, 0)                # a note (on) isn't a controller
     rec_set(a, t, 2222); time.sleep(3)
     check('MIDI note only: stays FL\'s own', lambda: rec_get(b, t) != 2222, lambda: True, wait=0)
     quiet['on'] = False
@@ -1155,10 +1156,10 @@ def t_sample_compressed():
         hz = 300 + int(time.time() * 7) % 400                   # new content each run: a real upload
         subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=%d:d=2.5:sample_rate=44100' % hz, '-ac', '2', f], check=True)
         src, dst = os.path.join(TMP, 'pulp_live_cmp0.fst'), os.path.join(TMP, 'pulp_live_cmp.fst')
-        a.call(0xf54570, a.mkstr(src), 32, chans(a)[0], 1)
+        a.call(F(a, 0xf54570), a.mkstr(src), 32, chans(a)[0], 1)
         fst_with_sample(src, dst, f)
         pos = os.path.getsize(LOG); n = len(chans(a))
-        a.call(0x1004230, -1, 0, 1); a.call(0xf54760, a.mkstr(dst), 32, chans(a)[-1], 0)
+        a.call(F(a, 0x1004230), -1, 0, 1); a.call(F(a, 0xf54760), a.mkstr(dst), 32, chans(a)[-1], 0)
         check('%s sample: channel added on B' % ext, lambda: len(chans(b)), lambda: n + 1, wait=15)
         check('...with a placeholder (not waited for)', lambda: any(re.search(r'SAMPLES op lists \d+ samples: [1-9]\d* placeholders', l) for l in log_since(pos, B)), lambda: True, wait=5)
         def secs(p):                                            # (each FL resamples to its own rate: 44.1 or 48 kHz)
@@ -1169,7 +1170,7 @@ def t_sample_compressed():
 # What someone has selected reaches the others (drawn as outlines on their editors: not checked here, the test FLs
 # run minimized): A selects notes and clips, B's log says how many.
 def t_sel():
-    p = a.d(a.g(V(a, 'CURPAT'))); pa = a.call(0x12d16e0, p, 0); n = a.d(pa + 0x14); d = a.q(pa + 8)
+    p = a.d(a.g(V(a, 'CURPAT'))); pa = a.call(F(a, 0x12d16e0), p, 0); n = a.d(pa + 0x14); d = a.q(pa + 8)
     if n < 2:
         rec = a.alloc(24)
         for k in range(3): a.w(rec, struct.pack('<IHHIH', k * 96, 0, 0, 48, 60 + k) + bytes(10)); a.call(va(a, a.q(a.q(pa) + 8)), pa, rec)
@@ -1191,7 +1192,7 @@ def t_arr_many():                                               # playlist track
     n0 = arr_count(a)
     while arr_count(a) < 11: a.call(V(a, 'ADDARR'), 0, 0); time.sleep(0.6)
     check('11 arrangements on both', lambda: arr_count(b), lambda: arr_count(a), wait=10)
-    a.call(0x12e60f0, arr(a, 10), 3, a.mkstr('Arr11Track'), 0x0000ff00)
+    a.call(F(a, 0x12e60f0), arr(a, 10), 3, a.mkstr('Arr11Track'), 0x0000ff00)
     check('arrangement 11: playlist track name', lambda: ustr(b, b.q(arr(b, 10) + 3 * 0x114 + 0x24)), lambda: 'Arr11Track', wait=8)
     while arr_count(a) > n0: a.call(V(a, 'DELARR'), arr_count(a) - 1, 1, 0); time.sleep(0.6)
     check('...back to %d on both' % n0, lambda: arr_count(b), lambda: n0, wait=10)
@@ -1200,8 +1201,8 @@ def t_slot_move():
     t = 4
     if not (has_plug(a, t, 0) and has_plug(a, t, 1)): print('   (track %d needs effects in slots 0 and 1: skipped)' % t); return
     pos = os.path.getsize(LOG)
-    a.w(a.g(CURSLOT), struct.pack('<Q', fx_slot(a, t, 0)))
-    a.call(0x1233b30, 1, 0)                                     # move it to slot 1, no undo step
+    a.w(a.g(F(a, CURSLOT)), struct.pack('<Q', fx_slot(a, t, 0)))
+    a.call(F(a, 0x1233b30), 1, 0)                                     # move it to slot 1, no undo step
     check('effect moved down in A', lambda: [slot_plugin(a, t, s, 'a') for s in range(3)], lambda: [slot_plugin(b, t, s, 'b') for s in (1, 0, 2)], wait=0)
     check('effect move: B\'s slots', lambda: [slot_plugin(a, t, s, 'a') for s in range(3)], lambda: [slot_plugin(b, t, s, 'b') for s in range(3)], wait=15)
     check('effect move: not a track delete', lambda: [l for l in log_since(pos, A) if 'MIX tracks changed' in l], lambda: [])
@@ -1222,9 +1223,9 @@ def t_stress():
     def inner(p): return rnd.randrange(1, mix_count(p) - 1)
     def rename_ch(p, k): c = rnd.choice(chans(p)); p.call(va(p, p.q(p.q(c) + 0x70)), c, p.mkstr('S%d' % k))
     def add_ch(p, k): add_named(p, rnd.randrange(len(chans(p)) + 1), 'Add%d' % k)
-    def del_ch(p, k): p.call(0x1004a60, rnd.randrange(len(chans(p))), 0, 3)
-    def mute(p, k): p.call(MUTE, inner(p), rnd.randrange(2))
-    def mixname(p, k): p.call(MIXNAME, inner(p), p.mkstr('M%d' % k), 1)
+    def del_ch(p, k): p.call(F(p, 0x1004a60), rnd.randrange(len(chans(p))), 0, 3)
+    def mute(p, k): p.call(F(p, MUTE), inner(p), rnd.randrange(2))
+    def mixname(p, k): p.call(F(p, MIXNAME), inner(p), p.mkstr('M%d' % k), 1)
     def vol(p, k): rec_set(p, mix_id(inner(p), 0x1fc0), rnd.randrange(12800))
     def route(p, k): s = inner(p); route_only(p, s, rnd.choice([0] + [d for d in range(1, mix_count(p) - 1) if d != s]))
     def mixins(p, k): mix_insert(p, inner(p))
@@ -1232,13 +1233,13 @@ def t_stress():
     def fxmove(p, k):
         full = [t for t in range(1, mix_count(p) - 1) if has_plug(p, t, 0)]
         if not full: return
-        t = rnd.choice(full); p.w(p.g(CURSLOT), struct.pack('<Q', fx_slot(p, t, 0))); p.call(0x1233b30, 1, 0)
+        t = rnd.choice(full); p.w(p.g(F(p, CURSLOT)), struct.pack('<Q', fx_slot(p, t, 0))); p.call(F(p, 0x1233b30), 1, 0)
     def note(p, k):
         r = bytearray(src); struct.pack_into('<I', r, 0, rnd.randrange(64) * 24); struct.pack_into('<H', r, 6, rnd.randrange(len(chans(p))))
         pat = rnd.randrange(1, 12)
-        arr = p.call(0x12d16e0, pat, 0); rec = p.alloc(24); p.w(rec, bytes(r)); p.call(va(p, p.q(p.q(arr) + 8)), arr, rec)
-        p.call(PATLENUPD, pat, 1)                               # as FL's own note editing: the pattern's length again
-    def autoclip(p, k): p.call(0x1191a50, mix_id(inner(p), 0x1fc0), 1, 0, 1, 1)
+        arr = p.call(F(p, 0x12d16e0), pat, 0); rec = p.alloc(24); p.w(rec, bytes(r)); p.call(va(p, p.q(p.q(arr) + 8)), arr, rec)
+        p.call(F(p, PATLENUPD), pat, 1)                               # as FL's own note editing: the pattern's length again
+    def autoclip(p, k): p.call(F(p, 0x1191a50), mix_id(inner(p), 0x1fc0), 1, 0, 1, 1)
     ops = [rename_ch, add_ch, del_ch, mute, mixname, vol, route, mixins, mixmove, fxmove, note, note, vol, mute, autoclip]
     n = int(os.environ.get('PULP_STRESS_OPS', '40'))
     for phase, who in (('A alone', (a,)), ('both', (a, b))):
@@ -1290,13 +1291,13 @@ def t_stress_both():
         def note():
             r = bytearray(src); struct.pack_into('<I', r, 0, rnd.randrange(64) * 24); struct.pack_into('<H', r, 6, rnd.randrange(len(chans(p))))
             pat = rnd.randrange(1, 12)
-            arr = p.call(0x12d16e0, pat, 0); rec = p.alloc(24); p.w(rec, bytes(r)); p.call(va(p, p.q(p.q(arr) + 8)), arr, rec)
-            p.call(PATLENUPD, pat, 1)
+            arr = p.call(F(p, 0x12d16e0), pat, 0); rec = p.alloc(24); p.w(rec, bytes(r)); p.call(va(p, p.q(p.q(arr) + 8)), arr, rec)
+            p.call(F(p, PATLENUPD), pat, 1)
         ops = [lambda k: (lambda c: p.call(va(p, p.q(p.q(c) + 0x70)), c, p.mkstr('S%d' % k)))(rnd.choice(chans(p))),
                lambda k: add_named(p, rnd.randrange(len(chans(p)) + 1), 'Add%d' % k),
-               lambda k: len(chans(p)) > 3 and p.call(0x1004a60, rnd.randrange(len(chans(p))), 0, 3),
-               lambda k: p.call(MUTE, inner(), rnd.randrange(2)),
-               lambda k: p.call(MIXNAME, inner(), p.mkstr('M%d' % k), 1),
+               lambda k: len(chans(p)) > 3 and p.call(F(p, 0x1004a60), rnd.randrange(len(chans(p))), 0, 3),
+               lambda k: p.call(F(p, MUTE), inner(), rnd.randrange(2)),
+               lambda k: p.call(F(p, MIXNAME), inner(), p.mkstr('M%d' % k), 1),
                lambda k: rec_set(p, mix_id(inner(), 0x1fc0), rnd.randrange(12800)),
                lambda k: mix_insert(p, inner()),
                lambda k: mix_move(p, rnd.randrange(2, mix_count(p) - 2), rnd.choice((-1, 1))),
@@ -1354,7 +1355,7 @@ def t_stress_both():
 OPENSTR = 0x16bcca8                                             # FL's open handler (WM 0x566) opens the file named here
 def open_song(p, pid, path):
     import ctypes, ctypes.wintypes
-    p.w(p.a(OPENSTR), struct.pack('<Q', p.mkstr(path)))
+    p.w(p.a(F(p, OPENSTR)), struct.pack('<Q', p.mkstr(path)))
     for w in fl.windows((pid,)):
         if w[2] == 'TFruityLoopsMainForm': ctypes.windll.user32.PostMessageW(w[1], 0x566, 0, 0)
     def left(k):
@@ -1367,9 +1368,9 @@ def open_song(p, pid, path):
 
 def t_solo_song():
     path = os.path.join(TMP, 'pulp_live_soloed.flp')
-    a.call(SOLO, 3, 1, 2); time.sleep(1.5)
+    a.call(F(a, SOLO), 3, 1, 2); time.sleep(1.5)
     a.call(V(a, 'SAVEPROJ'), a.mkstr(path), 0)
-    a.call(SOLO, 3, 0, 2); time.sleep(1.5)
+    a.call(F(a, SOLO), 3, 0, 2); time.sleep(1.5)
     pos = os.path.getsize(LOG)
     open_song(a, A, path)
     check('soloed song: B opened it', lambda: any('PROJECT opened' in l for l in log_since(pos, B)), lambda: True, wait=30)
@@ -1377,7 +1378,7 @@ def t_solo_song():
     check('soloed song: A opened it soloed', lambda: mixb(a, 3, 0x1a), lambda: 1)
     check('soloed song: B has no solo', lambda: [mixb(b, t, 0x1a) for t in range(mix_count(b))], lambda: [0] * mix_count(b))
     check('soloed song: B\'s mutes are A\'s shared ones', lambda: mutes(b), lambda: [mixb(a, t, 0x1c) for t in range(mix_count(a))])
-    a.call(SOLO, 3, 0, 2)
+    a.call(F(a, SOLO), 3, 0, 2)
     check('soloed song: A unsolos to the same', lambda: mutes(a), lambda: mutes(b), wait=4)
 
 # While the leader's project loads on a member, the member's clicks and keys are held off (they'd be lost to
@@ -1552,7 +1553,7 @@ def t_kick():
 def t_glow():
     p = next(q for q in range(100, 999) if not notes(a, q) and not notes(b, q))
     pos = os.path.getsize(LOG)
-    pa = a.call(0x12d16e0, p, 0); rec = a.alloc(24)
+    pa = a.call(F(a, 0x12d16e0), p, 0); rec = a.alloc(24)
     a.w(rec, struct.pack('<IHHIH', 96, 0, 0, 48, 60) + bytes(10)); a.call(va(a, a.q(a.q(pa) + 8)), pa, rec)
     check('glow: a note someone else added', lambda: logged(pos, B, 'GLOW pattern %d: 1 changed' % p, 6), lambda: True, wait=0)
     check('...not on the FL that made it', lambda: logged(pos, A, 'GLOW pattern %d' % p), lambda: False, wait=0)
@@ -1585,7 +1586,7 @@ def t_glow():
 def t_merge():
     if not logged(0, A, '"notes":"merge"'): print('   (the session locks notes: skipped)'); return
     def add(p, pat, tick, key):
-        pa = p.call(0x12d16e0, pat, 0); rec = p.alloc(24)
+        pa = p.call(F(p, 0x12d16e0), pat, 0); rec = p.alloc(24)
         p.w(rec, struct.pack('<IHHIH', tick, 0, 0, 48, key) + bytes(10)); p.call(va(p, p.q(p.q(pa) + 8)), pa, rec)
     def keys(p, pat): return sorted(struct.unpack('<H', r[12:14])[0] for r in notes(p, pat))
     def key_up(p, pat, i, by):

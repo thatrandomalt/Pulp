@@ -25,6 +25,8 @@ If the Build Tools are installed somewhere else, change `VCVARS` at the top of `
 | `dev/` | reverse-engineering notes and test tools (not built or shipped), see [dev/README.md](dev/README.md) |
 
 ## FL build dependency
-The engine calls FL's internal functions and reads its data at addresses found for
-**FL Studio 26.1.7.5654** (`PULP_FL_BUILD` in `common/pulp_config.h`, addresses as `*_VA` defines
-at the top of `engine/pulp_engine.c`). Supporting another build means finding those addresses again.
+The engine calls FL's internal functions and reads its data at addresses it finds by signature when FL
+starts (`engine/fl_addrs.h`, one table for **FL Studio 26.1.7.5654** and **26.2.1.5875**; the VAs there are
+26.1.7.5654's, `PULP_FL_BUILD` in `common/pulp_config.h`, the oldest supported build). Struct offsets that
+moved in 26.2 are picked by FL's version (`g_lay` in `engine/pulp_engine.c`). A build whose signatures or
+sanity checks fail runs with sync off. Supporting another build: `dev/FL2026-internals.md`, section 8.

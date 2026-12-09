@@ -6,7 +6,8 @@ module base + VA - 0x400000); `sub_XXXXXX` is IDA's name for the function at tha
 the "what" column are ours: the binary has almost none. Every FL update moves all of this; the "how
 found" notes are the way back. The engine's `*_VA` defines (top of `engine/pulp_engine.c`) name the
 same addresses with one-line comments. The engine finds them by signature in whatever build runs
-(section 8); the VAs here are that table's fallback for 26.1.7.5654.
+(section 8); the VAs here are that table's fallback for 26.1.7.5654. FL 26.2.1.5875 moved them all and a
+few struct fields: section 8, "FL 26.2".
 
 Pulp was called flim until 26.12 (a fork of fckwader's flim). The notes below were renamed with it,
 dated ones too; "upstream flim" is fckwader's. Logs and settings from before then say flim (`FLIM_*`
@@ -1321,6 +1322,46 @@ logged.
    table)". Run the harness (`t_groups` maps the installed DLL and resolves every signature) and
    `live_test.py`.
 
+Since FL 26.2 the table serves two builds (next section), so step 3 is `flsigs_joint.py` instead.
+
+### FL 26.2 (26.2.1.5875)
+The 26.1.7 patterns found 70 of the 83 rows in 26.2.1.5875: REC, MUTE, MIXARR, MOVEOBJ, FLPROJ, MAINOBJ,
+SETPROJ, BUSYBEGIN, BUSYEND, MIXCOLOR, PATREFRESH, MIXFOCUS and MIDIINCB failed (sync off, FL untouched).
+- **Finding them.** A two-DLL diff instead of IDA: function bounds from `.pdata`, each function's
+  instructions as shapes (mnemonic + operand kinds, no values; capstone), aligned with `difflib`. Functions
+  whose address the 70 found rows give, and the call / rip-relative targets of their aligned instructions,
+  map more 26.1.7 addresses to 26.2 ones; the 13 came out of that map, each checked by its own shape match.
+  26.2 VAs: REC `0x1005770`, MUTE `0x12634c0`, MIXARR `0x15c3770`, MOVEOBJ `0x15c44f8`, FLPROJ `0x15c7620`,
+  MAINOBJ `0x15c4058`, SETPROJ `0x11bb0c0`, BUSYBEGIN `0x11b1690`, BUSYEND `0x11b16e0`, MIXCOLOR `0x12aebc0`,
+  PATREFRESH `0xddf670`, MIXFOCUS `0x193df30`, MIDIINCB `0xb25f20`.
+- **Struct offsets** come from the same alignment: a displacement that differs between two aligned
+  instructions is a field that moved. What moved for Pulp (the engine's `g_lay`, picked by FL's version in
+  `fl_addrs_resolve`: 26.2 and later get the new one):
+  - Mixer track record: stride `0x1478` -> `0x1578` (`imul 0x28f` -> `0x2af`, x8), and every field +8 (the
+    record grew at its start: `MIX_COLOR` 4 -> 0xc, `MIX_NAME` 0xc -> 0x14, `MIX_ENABLED` / `MIX_SELECTED` /
+    `MIX_SOLO` / `MIX_PRESOLO` 0x18.. -> 0x20.., index 0x28 -> 0x30, `MIX_ROUTE` 0x394 -> 0x39c,
+    `MIX_SLOTS_OFF` 0x134c -> 0x1354).
+  - Channel object: the fields Pulp uses past `0x32e` +8 (`CH_ID` / index 0x794 -> 0x79c, `CH_GRID` 0x7ac ->
+    0x7b4, `CH_PRESOLO` / `CH_SOLOSKIP` 0x891 / 0x892 -> 0x899 / 0x89a). `CH_NAME`, `CH_COLOR`, `CH_SELECTED`,
+    `CH_ON`, `CHAN_FORM`, `+0x258`, `PLUG_NPARAMS` stayed.
+  - Main form: +0x18 (`FORM_BUSY` 0x34d4 -> 0x34ec, `FORM_NOPROGRESS` 0x353c -> 0x3554; MAINOBJ's field
+    0x3520 -> 0x3538).
+  - Unchanged: pattern records, note / clip arrays and records, arrangements (`ARR_CLIPS`, `ARR_MARKERS`,
+    playlist tracks), the playlist / piano roll form and grid offsets, the vmt slots.
+  - Inside FL's own functions, not Pulp's business: NoteArray's object +0x3c -> +0x44, UpdatePatternLength
+    +0x24 -> +0x30, SaveProjectTo +0xd0 / +0x94 -> +0xd8 / +0x9c, ShowHint +0xbe8 -> +0xc98.
+- **Detours:** only MIDIINCB's prologue changed (`55 41 55 57 56 53 48 83 EC 30 48 8B EC`, no r14, 13 bytes);
+  `midiin_detour_install` tries both. SAVEPROJ, DELCHAN, CHSOLO, LOADPRESET and the message boxes are as in 26.1.
+- **One table for both builds.** `client/dev/flsigs_joint.py <26.1.7 dll> <26.2 dll> <26.2 VAs .json>` makes
+  each pattern from the bytes both builds share (plus the usual wildcards) and keeps it only if it matches
+  once in both and decodes to each build's own address; a function whose start changed too much (MIXCOLOR:
+  every field it touches moved) or a global gets a reference instead. All 83 rows match both; the VAs
+  stay 26.1.7's (`PULP_FL_BUILD`, the oldest supported build). `t_groups` resolves the table on the
+  installed FL and on `C:\FL Studio 2026 (26.1.7)` if that copy is there.
+- **The next build:** `flsigs.py --json` with `FLRE_DLL=<new dll>` lists what still matches; find the rest
+  (the diff above), then `flsigs_joint.py` with the oldest supported DLL and the new one. If a struct moved
+  again, `g_lay` needs another entry; the sanity checks catch the mixer and channel ones.
+
 ### Mouse arrows (`cur`)
 Each FL sends where its mouse is over the piano roll or playlist grid (`cursor_poll`, every `CUR_SEND_MS`
 50 ms while it moves, as song position: tick and key / track), and draws the others' as small layered
@@ -1372,6 +1413,12 @@ path text the project uses, and receivers map that text to their download as bef
 such projects went out with no samples at all.
 
 ### Mixed FL builds in one session
+- **Who may join (since 26.2).** The hello op carries the FL build (`"fl"`) and whether the sender leads
+  (`"lead"`); a joiner sends it before `state.req`, so the leader's answer comes before its project. The
+  leader ("the host" to users) decides, by FL line = major.minor.patch: the same line (any builds, e.g.
+  26.2.1.5870 and .5875) syncs; a joiner on an older line leaves the session with "update FL Studio to
+  join" (`g_flOld`); a joiner on a newer line stays, warned that the host's FL won't show or sync what only
+  newer FLs have. Pulps from before this send no `"fl"` and aren't checked.
 - **"Made with a newer FL" question.** Loading a project or `.fst` saved by a newer FL makes FL ask
   "This project/preset has been created using a more recent version of FL Studio (|x|) than yours
   (|y|)... continue loading?" (Yes / No / Get latest version, through `MSGBOX2_VA` = `sub_9636A0`;

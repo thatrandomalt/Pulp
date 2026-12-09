@@ -23,6 +23,7 @@ int main(void) {
     InitializeCriticalSection(&g_ulockLock);
     InitializeCriticalSection(&g_outLock);                          // lock requests go to ws_send (not connected: dropped)
     InitializeCriticalSection(&g_sendLock);
+    InitializeCriticalSection(&g_qLock);                            // a leader's re-sync queues its project snapshot
 
     // channel 0: two notes, channel 1: one note
     note(base, 0, 0, 60); note(base + NOTE_SIZE, 96, 0, 62); note(base + 2 * NOTE_SIZE, 0, 1, 36);
@@ -205,7 +206,7 @@ int main(void) {
     {   // mixer track structure on a fake mixer, with FL's record recycling as seen live: an insert
         // turns the old Current record into the first new track and adds a fresh Current; a delete
         // makes the deleted record the new Current. The diff must see just the inserts / deletes.
-        static char img[0x2000], arr[10 * MIX_STRIDE];
+        static char img[0x2000], arr[10 * 0x1578];        // 10 records of the longest stride (FL 26.2)
         static void *old[10];
         int cnt, nd, ni, del[10], ins[10], from[10], got[4];
         static const int O[] = { 1, 2, 3, 4, 5, 6 }, INSL[] = { 1, 2, 6, 7, 3, 4, 5, 8 }, DELL[] = { 1, 2, 4, 5, 3 }, MOVL[] = { 1, 3, 2, 4, 5, 6 };
@@ -442,23 +443,41 @@ int main(void) {
         CHECK(op_splice("{\"t\":\"op\"}", "{\"t\":\"op\",\"op\":{}}") == NULL);
         CHECK(is_big_ref("{\"t\":\"op\",\"seq\":1,\"op\":{\"kind\":\"big\"}}") && !is_big_ref("{\"t\":\"op\",\"op\":{\"kind\":\"plug.state\"}}"));
     }
-    {   // FL address signatures, on the installed FL's FLEngine_x64.dll mapped as an image (not run)
+    {   // FL address signatures, on each FL's FLEngine_x64.dll here mapped as an image (not run): the installed
+        // FL and a copy of the oldest supported one (PULP_FL_BUILD, whose table they must equal)
+        static const wchar_t *DLLS[] = { L"C:\\Program Files\\Image-Line\\FL Studio 2026\\FLEngine_x64.dll",
+                                         L"C:\\FL Studio 2026 (26.1.7)\\FLEngine_x64.dll" };
         static const unsigned char t[] = { 1, 2, 3, 0xcc, 0xcc, 0xcc, 0xcc, 9, 1, 2, 3 };
         const unsigned char *at = NULL;
         uint32_t fixed[FA_N];
-        HMODULE m = LoadLibraryExW(L"C:\\Program Files\\Image-Line\\FL Studio 2026\\FLEngine_x64.dll", NULL, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+        int k;
         CHECK(sig_find(t, sizeof(t), "01 02 03", &at) == 2 && at == t);
         CHECK(sig_find(t, sizeof(t), "?? cc 09 ?? 02", &at) == 1 && at == t + 5);
         CHECK(sig_find(t, sizeof(t), "03 09", &at) == 0);
         CHECK(sig_find(t, sizeof(t), "02 03 ?? ??", &at) == 1 && at == t + 1);   // the one at t + 9 would run past the end
-        if (m) {
-            memcpy(fixed, g_va, sizeof(fixed));
+        memcpy(fixed, g_va, sizeof(fixed));
+        for (k = 0; k < 2; k++) {
+            HMODULE m = LoadLibraryExW(DLLS[k], NULL, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+            WORD v[4] = { 0 };
+            wchar_t ver[32];
+            if (!m) { printf("(%S not here: its signatures not checked)\n", DLLS[k]); continue; }
+            file_version(DLLS[k], v);
+            swprintf_s(ver, 32, L"%u.%u.%u.%u", v[0], v[1], v[2], v[3]);
             g_flBase = (char *)((uintptr_t)m & ~(uintptr_t)3);
             CHECK(fl_addrs_resolve() == 1);                        // all found ("another build": no file version here)
-            CHECK(memcmp(fixed, g_va, sizeof(fixed)) == 0);        // and equal to the 26.1.7.5654 table
+            if (wcscmp(ver, PULP_FL_BUILD) == 0) CHECK(memcmp(fixed, g_va, sizeof(fixed)) == 0);
+            printf("signatures: FL %S, all found\n", ver);
+            memcpy(g_va, fixed, sizeof(fixed));
             g_flBase = NULL;
             FreeLibrary(m);
-        } else printf("(FL 2026 not installed: signatures not checked)\n");
+        }
+    }
+    {   // FL lines: builds of one major.minor.patch sync together
+        CHECK(fl_line_cmp("26.2.1.5875", L"26.2.1.5870") == 0);
+        CHECK(fl_line_cmp("26.2.1.5875", L"26.1.7.5654") > 0);
+        CHECK(fl_line_cmp("26.1.7.5654", L"26.2.1.5875") < 0);
+        CHECK(fl_line_cmp("26.1.7.5654", L"26.1.5.5613") > 0);
+        CHECK(fl_line_cmp("27.0.0.1", L"26.9.9.9") > 0);
     }
     printf(fails ? "FAIL (%d)\n" : "OK\n", fails);
     return fails;

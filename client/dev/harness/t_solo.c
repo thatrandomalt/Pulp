@@ -58,11 +58,16 @@ int main(void) {
         if (f != want) { printf("snapshot track %d flags 0x%x, want 0x%x\n", t, f, want); fails++; }
     }
 
-    // a mute change counts on the second pass that reads it, and not while solo is changing
+    // a mute change counts on a second pass MUTE_SETTLE_MS after the first that read it, and not while soloed or
+    // solo is changing
+    *trk(5, MIX_SOLO) = 0;
+    Sleep(20);                                                      // (solo_on's once-per-tick cache)
     memset(&s, 0, sizeof(s));
     s.id = MUTE_ID(2); s.last = 1;
     g_soloChangedAt = GetTickCount() - SOLO_HOLD_MS;
-    if (mute_settled(&s, 0, GetTickCount()) || !mute_settled(&s, 0, GetTickCount())) { printf("mute change not confirmed on the second pass\n"); fails++; }
+    if (mute_settled(&s, 0, GetTickCount())) { printf("mute change taken on the first pass\n"); fails++; }
+    Sleep(MUTE_SETTLE_MS + 50);
+    if (!mute_settled(&s, 0, GetTickCount())) { printf("mute change not confirmed on the second pass\n"); fails++; }
     if (mute_settled(&s, 0, GetTickCount()) || !mute_settled(&s, 1, GetTickCount())) { printf("mute pending not reset\n"); fails++; }
     g_soloChangedAt = GetTickCount();
     if (mute_settled(&s, 0, GetTickCount()) || mute_settled(&s, 0, GetTickCount())) { printf("mute change taken during the solo hold\n"); fails++; }

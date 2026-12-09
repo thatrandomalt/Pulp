@@ -11,6 +11,8 @@
 #   python flsigs.py            new patterns from the VAs, each checked the way the engine does (one
 #                               match, decodes to va) before anything is written
 #   python flsigs.py --json     only print the DLL's addresses ({name: va}); mk.py uses it for other builds
+# Since FL 26.2, fl_addrs.h's patterns fit two builds: make them with flsigs_joint.py, not plain flsigs.py
+# (its patterns fit one build).
 import bisect, os, re, sys
 import numpy as np
 import pefile

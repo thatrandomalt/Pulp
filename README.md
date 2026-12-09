@@ -135,11 +135,27 @@ or the mixer). Arrows, outlines and glows can't be clicked and never get in your
 
 ## Requirements
 
-- **Client:** Windows 10 or 11 (64-bit) and **FL Studio 2026** (made on build 26.1.7.5654, also tested
-  on 26.1.5.5613). The engine finds FL's internal functions by searching FL's code when it starts, so FL
-  updates usually work without a Pulp update. If an FL update changed something Pulp can't find, FL
-  runs normally but sync is off, and Pulp's window says so.
+- **Client:** Windows 10 or 11 (64-bit) and **FL Studio 2026, version 26.1.7 (build 26.1.7.5654) or newer**
+  (see [FL Studio versions](#fl-studio-versions)).
 - **Server:** any machine with Node.js 20 or newer (Windows, Linux or macOS) that everyone can reach.
+
+### FL Studio versions
+
+| | Version |
+|---|---|
+| **Oldest supported** | **26.1.7** (build 26.1.7.5654) |
+| Newest tested | 26.2.1 (build 26.2.1.5875) |
+
+The engine finds FL's internal functions by searching FL's code when it starts, so small FL updates
+usually work without a Pulp update. If an FL update changed something Pulp can't find, FL runs normally
+but sync is off, and Pulp's window says so.
+
+People in one session can have different FL versions. The host's (session leader's) version decides:
+- **Same version, different build** (e.g. 26.2.1.5870 and 26.2.1.5875): works as usual.
+- **Your FL is older than the host's** (e.g. you have 26.1.7 and the host has 26.2.1): Pulp tells you
+  the host's version and that you need to update FL Studio, and doesn't join.
+- **Your FL is newer than the host's:** you join, and a warning tells you the host's version: features
+  only your newer FL has won't show up for the others or sync.
 
 ---
 

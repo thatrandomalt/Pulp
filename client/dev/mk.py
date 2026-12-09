@@ -22,7 +22,7 @@ def probe(pid):
     try: p = fl.Probe(pid)
     except Exception:
         fl.inject(pid); time.sleep(0.5); p = fl.Probe(pid)
-    p.v = build_vas(pid)
+    p.v, p.ver = build_vas(pid)
     return p
 
 # The FL addresses of the build pid runs: flsigs.py --json on its FLEngine_x64.dll (cached per DLL).
@@ -34,13 +34,28 @@ def build_vas(pid):
     dll = os.path.join(os.path.dirname(buf.value), 'FLEngine_x64.dll')
     st = os.stat(dll)
     cache = os.path.join(os.environ['TEMP'], 'pulp_vas_%d_%d.json' % (st.st_size, int(st.st_mtime)))
+    ver = file_ver(dll)
     if not os.path.exists(cache):
         here = os.path.dirname(os.path.abspath(__file__))
         out = subprocess.run([sys.executable, os.path.join(here, 'flsigs.py'), '--json'], cwd=here, capture_output=True,
                              text=True, env=dict(os.environ, FLRE_DLL=dll)).stdout
         json.loads(out)
         open(cache, 'w').write(out)
-    return json.load(open(cache))
+    return json.load(open(cache)), ver
+
+def file_ver(path):                                             # (a, b, c, d) of a.b.c.d
+    v = ctypes.WinDLL('version')
+    n = v.GetFileVersionInfoSizeW(path, None); buf = ctypes.create_string_buffer(n)
+    v.GetFileVersionInfoW(path, 0, n, buf)
+    r, ln = ctypes.c_void_p(), ctypes.c_uint()
+    v.VerQueryValueW(buf, '\\', ctypes.byref(r), ctypes.byref(ln))
+    ms, ls = struct.unpack('<II', ctypes.string_at(r.value + 8, 8))   # VS_FIXEDFILEINFO dwFileVersionMS / LS
+    return ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff
+
+# Struct layouts that moved (the engine's g_lay): offsets here are FL 26.1's. FL 26.2: mixer records are 0x1578
+# apart with every field +8 (mix_rec points 8 in, so 26.1 offsets work on it), channel fields past 0x32e +8 (CH).
+def new_lay(p): return p.ver[:2] >= (26, 2)
+def CH(p, off): return off + 8 if new_lay(p) and off > 0x32e else off
 
 # Address `name` in p's FL: the signature's, or (26.1.7.5654) the constant below.
 def V(p, name):
@@ -48,6 +63,20 @@ def V(p, name):
     if name in v: return v[name]
     if v.get('REC', REC) != REC: raise KeyError('%s: no signature, and this FL is not 26.1.7.5654' % name)
     return globals()[name]
+
+# A 26.1.7.5654 VA (the tests' own constants) in p's FL: as is there; elsewhere the engine's row of that VA (its
+# signature), or the tests' extra functions and globals below (found with the two-DLL diff, FL2026-internals.md
+# "FL 26.2").
+ROWS = {int(v, 16): n for n, v in re.findall(r'^FLA\((\w+),\s*(0x[0-9a-fA-F]+)', open(os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), '..', 'engine', 'fl_addrs.h')).read(), re.M)}
+MOVED = {(26, 2, 1, 5875): {0xf82530: 0xf39380, 0xf825b0: 0xf39400, 0x1005590: 0xfc0450, 0x1191a50: 0x116ab70,
+                            0x1233b30: 0x129b7f0, 0x127c2a0: 0x1263d80, 0x12d4140: 0x12c1930, 0x12eb580: 0x12d9660,
+                            0x12f38f0: 0x12e1af0, 0x15e25f8: 0x15c55a8, 0x15e2c38: 0x15c5ba8, 0x16bcca8: 0x169b9d8,
+                            0x193fb0c: 0x193e02c}}
+def F(p, va):
+    if p.ver == (26, 1, 7, 5654): return va
+    if va in ROWS: return p.v[ROWS[va]]
+    return MOVED[p.ver][va]
 
 def ustr(p, addr): return p.ustr(addr) if addr else ''
 def va(p, addr): return addr - p.base + 0x400000                # absolute (e.g. from a vmt) -> VA for p.call
@@ -69,7 +98,8 @@ def mix_id(t, sub): return 0x70000000 + (t << 22) + sub         # 0x1fc0 vol, 0x
 
 # ---- mixer ----
 def mix_count(p): return p.d(p.g(V(p, 'MIXCNT')))
-def mix_rec(p, t): return p.g(V(p, 'MIXARR')) + t * MIX_STRIDE
+def mix_base(p, t): return p.g(V(p, 'MIXARR')) + t * (0x1578 if new_lay(p) else MIX_STRIDE)   # the record (FL's functions take this)
+def mix_rec(p, t): return mix_base(p, t) + (8 if new_lay(p) else 0)          # for reading fields at 26.1 offsets
 def mix_name(p, t): return ustr(p, p.q(mix_rec(p, t) + 0x0c))
 def fx_slot(p, t, s): return p.q(mix_rec(p, t) + MIX_SLOTS + 8 * s)
 def has_plug(p, t, s=0): return p.call(V(p, 'HASPLUGIN'), fx_slot(p, t, s)) & 0xff

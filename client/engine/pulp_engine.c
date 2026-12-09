@@ -71,15 +71,19 @@ static uint32_t g_va[FA_N] = {
 #define FLVA(n)      g_va[FA_##n]
 static char    g_syncOff[1024];    // "" = sync on; else why it's off (FL addresses not found: "FL addresses" below)
 static wchar_t g_flBuild[32];      // FLEngine_x64.dll's file version
+// Struct layouts that moved between FL lines (fl_addrs_resolve picks by FL's version; FL2026-internals.md
+// "FL 26.2"): the mixer track record (its stride; every field +8 in 26.2), channel object fields past 0x32e
+// (+8), main form fields (+0x18). FL 26.1's by default.
+static struct { int mixStride, mix, ch, form; } g_lay = { 0x1478, 0, 0, 0 };
 #define REC_RVA      (FLVA(REC) - IMG_BASE) // ProcessRECEvent(eventId, value, flags)
 #define MUTE_RVA     (FLVA(MUTE) - IMG_BASE) // setTrackEnabled(track, enabled: 1/0, -1 toggle)
 #define MIXARR_VA    FLVA(MIXARR)  // global: pointer to mixer track array (502 records, stride MIX_STRIDE)
 #define MIXCNT_VA    FLVA(MIXCNT)  // global: pointer to mixer track count (int)
 #define MAINFORM_VA  FLVA(MAINFORM) // global: pointer to FL main form pointer
-#define MIX_STRIDE   0x1478
-#define MIX_ENABLED  0x18          // byte: 1 = enabled (unmuted)
-#define MIX_SOLO     0x1a          // byte: 1 = this track is soloed
-#define MIX_PRESOLO  0x1c          // byte: its MIX_ENABLED from before a solo, put back on unsolo
+#define MIX_STRIDE   g_lay.mixStride
+#define MIX_ENABLED  (g_lay.mix + 0x18) // byte: 1 = enabled (unmuted)
+#define MIX_SOLO     (g_lay.mix + 0x1a) // byte: 1 = this track is soloed
+#define MIX_PRESOLO  (g_lay.mix + 0x1c) // byte: its MIX_ENABLED from before a solo, put back on unsolo
 
 #define REC_UpdateValue   0x01
 #define REC_GetValue      0x02
@@ -255,7 +259,7 @@ static HINSTANCE g_hinst = NULL;
 #define DELCHAN_FLAGS 3            // bit 2 = "already confirmed" (FL's menu sets it after its own dialog)
 #define RESOLVER_VA   FLVA(RESOLVER) // ResolveChannel(index, global, &obj): global 0 = index in the rack's filter group
 #define CHANLIST_VA   FLVA(CHANLIST) // global: pointer to channel list (items +8, count +0x10)
-#define MIX_SLOTS_OFF 0x134c       // mixer track: 10 effect slot object pointers
+#define MIX_SLOTS_OFF (g_lay.mix + 0x134c) // mixer track: 10 effect slot object pointers
 #define MOVECHAN_VA   FLVA(MOVECHAN) // ReorderChannels(**MOVEOBJ, mode, **MOVEARG, flags): FL's Alt+Up/Down + sorts
 #define MOVEOBJ_VA    FLVA(MOVEOBJ) //   first arg (pointer global, deref twice)
 #define MOVEARG_VA    FLVA(MOVEARG) //   third arg (int, deref twice; -1 seen)
@@ -279,7 +283,7 @@ static HINSTANCE g_hinst = NULL;
 #define NOTEADD_VSLOT 1            // arr->vmt[1](arr, &rec): add a note (vmt[2] fills a default record)
 #define NOTELOCK_VA   FLVA(NOTELOCK) // global: CRITICAL_SECTION* FL holds while editing notes (audio thread reads them)
 #define GRIDREFRESH_VA FLVA(GRIDREFRESH) // RefreshGrid(channel->grid at CH_GRID)
-#define CH_GRID       0x7ac
+#define CH_GRID       (g_lay.ch + 0x7ac)
 #define MASK_CHAN     32           // preset mask for channels (what FL's undo uses)
 #define MASK_FX       48           // preset mask for mixer slots (32 faults on a slot)
 
@@ -287,7 +291,7 @@ static HINSTANCE g_hinst = NULL;
 #define FLPROJ_VA     FLVA(FLPROJ) // global -> holder; *(holder + 0x10) = TFLProject object
 #define FLPROJ_LOAD_SLOT (0x40 / 8) // TFLProject vmt +0x40: LoadFile(self, path, flags) -> bool; flags bit 0 = "save changes?" prompt
 #define MAINOBJ_VA    FLVA(MAINOBJ) // global -> var -> main form object (what FL's own open/save code passes)
-#define FORM_BUSY     0x34d4       // main form: busy object, non-NULL while an .flp load runs
+#define FORM_BUSY     (g_lay.form + 0x34d4) // main form: busy object, non-NULL while an .flp load runs
 #define SETPROJ_VA    FLVA(SETPROJ) // SetProjectFile(form, path, path, addRecent): title, Ctrl+S target, recent list
 #define SAVEPROJ_VA   FLVA(SAVEPROJ) // SaveProjectTo(path, 0) -> bool: FL's project writer; current name unchanged
 #define BUSYBEGIN_VA  FLVA(BUSYBEGIN) // FL's open handler wraps an .flp load in these two
@@ -517,8 +521,8 @@ static uint32_t mute_get(int t, int solo) {
 // solo as on from the toggle until that shape is gone, and meanwhile a channel's on/off as the others know it is
 // its CH_PRESOLO.
 #define CH_ON        0x32e         // byte: the channel is on (FL's isChannelSolo reads it)
-#define CH_PRESOLO   0x891         // byte: its on/off from before a solo, put back on unsolo: 2 on, 1 off, 0 none
-#define CH_SOLOSKIP  0x892         // byte: solo leaves this channel alone
+#define CH_PRESOLO   (g_lay.ch + 0x891) // byte: its on/off from before a solo, put back on unsolo: 2 on, 1 off, 0 none
+#define CH_SOLOSKIP  (g_lay.ch + 0x892) // byte: solo leaves this channel alone
 #define IS_CH_MUTE(id) ((id) < 0x70000000u && ((id) >> 16) < MAX_CH && ((id) & 0xFFFFu) == 7)   // REC_Chan_Mute: on/off
 static volatile LONG g_chSolo;             // a channel solo is on here
 static volatile DWORD g_chSoloAt;          // when it last went on or off (FL's loop over the channels: reads wait)
@@ -1659,7 +1663,7 @@ static void do_snap(const QItem *it) {
 // shows the plugin being replaced (an open sampler editor drawing its waveform), FL faults on the
 // half-replaced sample and shows error dialogs. FL's own long operations bump a counter on the main
 // form that keeps the progress bar quiet (sub_1187300 checks it); so do we around our loads.
-#define FORM_NOPROGRESS 0x353c
+#define FORM_NOPROGRESS (g_lay.form + 0x353c)
 static void progress_quiet(int on) {
     __try { *(int *)(**(char ***)(g_flBase + (MAINOBJ_VA - IMG_BASE)) + FORM_NOPROGRESS) += on ? 1 : -1; }
     __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -2955,9 +2959,9 @@ static void on_clips_set(const char *m) {
 #define MIXOBJ_VA     FLVA(MIXOBJ) // global -> var -> mixer object (routing calls take it)
 #define SETROUTE_VA   FLVA(SETROUTE) // SetRoute(mixer, src, dst, on, 1) -> int
 #define ROUTEUPD_VA   FLVA(ROUTEUPD) // RoutingChanged(mixer): after route / send level edits
-#define MIX_NAME      0x0c         // mixer track: UnicodeString name ('' = "Insert N")
-#define MIX_COLOR     0x04
-#define MIX_ROUTE     0x394        // + dst*8: int send level (12800 = 100%); +4: byte, 1 = routed
+#define MIX_NAME      (g_lay.mix + 0x0c) // mixer track: UnicodeString name ('' = "Insert N")
+#define MIX_COLOR     (g_lay.mix + 0x04)
+#define MIX_ROUTE     (g_lay.mix + 0x394) // + dst*8: int send level (12800 = 100%); +4: byte, 1 = routed
 #define MIX_ROUTE_MAX 502
 #define CH_NAME       0x50         // channel object: UnicodeString name
 #define CH_COLOR      0x78
@@ -3107,7 +3111,7 @@ static char *pl_track(int i) {
 #define PL_TRK_LTYPE  0xd8
 #define PL_TRK_LMIX   0xdc
 #define PL_TRK_LCHAN  0xe0
-#define CH_ID         0x794
+#define CH_ID         (g_lay.ch + 0x794)
 static int chan_index_of_id(int id) {
     void **items; int n = chan_list(&items), k;
     for (k = 0; items && k < n; k++) if (*(int32_t *)((char *)items[k] + CH_ID) == id) return k;
@@ -3296,7 +3300,7 @@ static void meta_absorb(void) {
 #define MIXMOVE_VA    FLVA(MIXMOVE) // MoveSelectedMixerTracks(dir, undo, scroll): the selected tracks and the focused one,
                                    //   one step (permute + FL's whole refresh)
 #define MIXFOCUS_VA   FLVA(MIXFOCUS) // int global: the focused mixer track
-#define MIX_SELECTED  0x19         // byte: the track is selected (in the record, so it moves with it)
+#define MIX_SELECTED  (g_lay.mix + 0x19) // byte: the track is selected (in the record, so it moves with it)
 typedef void (*mixins_t)(unsigned pos, unsigned count, unsigned char flags);
 typedef void (*mixdel_t)(const int *idx, int64_t last, unsigned char flags);
 typedef void (*mixmove_t)(int dir, unsigned char undo, unsigned char scroll);
@@ -4183,6 +4187,7 @@ static void net_status(int state, const char *fmt, ...) {
 static char g_netShown[300];       // the server as shown in the status ("host[:port]")
 static char g_netErr[160];         // why the server ended the current connection, if it said so
 static volatile LONG g_kicked;     // ...because the host removed us (host controls)
+static volatile LONG g_flOld;      // ...because the host's FL is a newer line (on_hello)
 
 // welcome / presence: "Connected to <server> · leader · 3 people"
 // The room on the server: PULP unless Pulp's room browser or PULP_ROOM says otherwise.
@@ -8450,7 +8455,10 @@ static void CALLBACK midiin_detour(void *h, UINT msg, DWORD_PTR inst, DWORD_PTR 
 }
 static void midiin_detour_install(void) {
     static const unsigned char PRO[15] = { 0x55, 0x41, 0x56, 0x41, 0x55, 0x57, 0x56, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x48, 0x8B, 0xEC };   // push rbp/r14/r13/rdi/rsi/rbx; sub rsp,48h; mov rbp,rsp
-    g_midiInOrig = (midiincb_t)detour_tramp((unsigned char *)(g_flBase + (FLVA(MIDIINCB) - IMG_BASE)), PRO, 15, (void *)midiin_detour);
+    static const unsigned char PRO2[13] = { 0x55, 0x41, 0x55, 0x57, 0x56, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0xEC };          // FL 26.2: no r14, sub rsp,30h
+    unsigned char *fn = (unsigned char *)(g_flBase + (FLVA(MIDIINCB) - IMG_BASE));
+    g_midiInOrig = (midiincb_t)detour_tramp(fn, PRO, 15, (void *)midiin_detour);
+    if (!g_midiInOrig) g_midiInOrig = (midiincb_t)detour_tramp(fn, PRO2, 13, (void *)midiin_detour);
     if (!g_midiInOrig) logmsg("MIDI: FL's MIDI input looks different: changes made with a MIDI controller alone don't sync");
 }
 static int input_recent(DWORD now) {
@@ -9246,8 +9254,21 @@ static void digest_tick(DWORD now) {
 // another sends. Who joins says its version and build time ("ask":1), the others answer with theirs. (The
 // version is the push date, so two builds of one day share it.)
 // ponytail: pulps older than this one say nothing, so they aren't noticed.
+// FL: the hello also says the FL build and whether the sender leads. Builds of one FL line (same major.minor.patch,
+// 26.2.1.x) sync together. The leader ("the host" to users) has the project everyone loads, so its FL decides:
+// a member on an older line has to update FL (it leaves the session); one on a newer line is told the host's
+// FL won't show or sync what only newer FLs have. Pulps without the FL fields aren't checked.
 #define PULP_BUILD __DATE__ " " __TIME__
-#define HELLO_FMT "{\"t\":\"op\",\"op\":{\"kind\":\"hello\",\"ver\":\"" PULP_VERSION "\",\"build\":\"" PULP_BUILD "\",\"ask\":%d}}"
+#define HELLO_FMT "{\"t\":\"op\",\"op\":{\"kind\":\"hello\",\"ver\":\"" PULP_VERSION "\",\"build\":\"" PULP_BUILD "\",\"ask\":%d,\"fl\":\"%S\",\"lead\":%d}}"
+static void hello_send(int ask) { char r[256]; sprintf_s(r, sizeof(r), HELLO_FMT, ask, g_flBuild, g_isLeader ? 1 : 0); ws_send(r); }
+static int fl_line_cmp(const char *a, const wchar_t *b) {     // FL lines ("26.2.1.5875"): < 0 a is older, 0 same, > 0 newer
+    unsigned x[3] = { 0 }, y[3] = { 0 };
+    int i;
+    sscanf_s(a, "%u.%u.%u", &x[0], &x[1], &x[2]);
+    swscanf_s(b, L"%u.%u.%u", &y[0], &y[1], &y[2]);
+    for (i = 0; i < 3; i++) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
+}
 static void json_str(const char *m, const char *key, char *out, int cap) {     // "key":"value" -> out ("" if none)
     const char *p = strstr(m, key);
     int i = 0;
@@ -9255,14 +9276,35 @@ static void json_str(const char *m, const char *key, char *out, int cap) {     /
     out[i] = 0;
 }
 static void on_hello(const char *m) {
-    static char said[16][64];
+    static char said[16][64], flSaid[64];
     static int nsaid;
-    char ver[32], build[32], from[64], who[64], text[480];
+    char ver[32], build[32], from[64], who[64], fl[32], text[480];
     int i;
     json_str(m, "\"ver\":\"", ver, sizeof(ver));
     json_str(m, "\"build\":\"", build, sizeof(build));
     json_str(m, "\"from\":\"", from, sizeof(from));
-    if (strstr(m, "\"ask\":1")) { char r[160]; sprintf_s(r, sizeof(r), HELLO_FMT, 0); ws_send(r); }
+    json_str(m, "\"fl\":\"", fl, sizeof(fl));
+    if (strstr(m, "\"ask\":1")) hello_send(0);
+    if (fl[0] && strstr(m, "\"lead\":1") && !g_isLeader) {
+        int c = fl_line_cmp(fl, g_flBuild);
+        if (c > 0) {                                        // the host's FL is newer: leave (netThread says why)
+            sprintf_s(g_netErr, sizeof(g_netErr), "The host is on FL Studio %s and you're on %S: update FL Studio to join", fl, g_flBuild);
+            logmsg("NET %s", g_netErr);
+            InterlockedExchange(&g_flOld, 1);
+            EnterCriticalSection(&g_sendLock);
+            if (g_ws) { WinHttpWebSocketShutdown(g_ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, NULL, 0); g_ws = NULL; }
+            LeaveCriticalSection(&g_sendLock);
+            return;
+        }
+        if (c < 0 && strcmp(flSaid, from) != 0) {
+            strcpy_s(flSaid, sizeof(flSaid), from);
+            peer_name(from, who, sizeof(who));
+            logmsg("NET the host %s is on FL %s, this is FL %S: newer FL features won't show up there or sync", who, fl, g_flBuild);
+            sprintf_s(text, sizeof(text), "The host (%s) is on FL Studio %s and you're on %S.\n\nYou can work together, but "
+                      "newer FL features won't show up for them or sync.", who, fl, g_flBuild);
+            gui_push(GUI_ALERT, text);
+        }
+    }
     if (strcmp(ver, PULP_VERSION) == 0 && strcmp(build, PULP_BUILD) == 0) return;
     for (i = 0; i < nsaid && strcmp(said[i], from) != 0; i++) {}
     if (i < nsaid) return;
@@ -9474,10 +9516,10 @@ static void handle_msg_body(const char *m) {    uint32_t id, v;
         notes_merge_reseed_all();
         on_peers(m);
         net_show_connected(m);
+        hello_send(1);                                      // first: the host's answer (FL line) comes before its project
         if (!g_isLeader) ws_send("{\"t\":\"op\",\"op\":{\"kind\":\"state.req\"}}");
         else enqueue_unit(T_NAMEPROJ, 0, 0, 0, 0, NULL);  // an untitled project gets the song name, if one is set
         sh_joined();                                        // the shared folder's files go out
-        { char h[128]; sprintf_s(h, sizeof(h), HELLO_FMT, 1); ws_send(h); }
     } else if (strstr(m, "\"t\":\"op\"")) {
         if (strstr(m, "\"kind\":\"param.set\"") && jget_u32(m, "id", &id) && jget_u32(m, "v", &v)) {
             route_inbound(id, v, 0);
@@ -12379,6 +12421,7 @@ static DWORD WINAPI netThread(LPVOID p) {
     strcpy_s(g_netShown, sizeof(g_netShown), u.shown);
     g_netErr[0] = 0;
     InterlockedExchange(&g_kicked, 0);
+    InterlockedExchange(&g_flOld, 0);
     LeaveCriticalSection(&g_sendLock);
     samples_connected(&u, r->pw);
     net_status(NET_CONNECTING, "Joining %s...", u.shown);
@@ -12425,6 +12468,8 @@ static DWORD WINAPI netThread(LPVOID p) {
         else net_status(NET_ERR, "Connection to %s lost", u.shown);
         if (g_kicked) sprintf_s(a, sizeof(a), "%s.\n\nYou can't join this session again unless the host lets you back in "
                                 "(or until it ends). Your FL keeps the project as it is.", g_netErr);
+        else if (g_flOld) sprintf_s(a, sizeof(a), "%s.\n\nEveryone in a session needs the host's FL Studio version or a newer one. "
+                                    "Update FL Studio, then Connect again.", g_netErr);
         else sprintf_s(a, sizeof(a), "You're no longer in the session: %s.\n\nIf the PC hosting it stopped hosting (or went offline), "
                   "the session is over until it hosts again. Your FL keeps the project as it is; Connect joins again.",
                   g_netErr[0] ? g_netErr : "the connection to the server was lost");
@@ -12591,6 +12636,7 @@ static int fl_addrs_resolve(void) {
     file_version(path, v);
     swprintf_s(g_flBuild, 32, L"%u.%u.%u.%u", v[0], v[1], v[2], v[3]);
     ours = wcscmp(g_flBuild, PULP_FL_BUILD) == 0;
+    if (v[0] > 26 || (v[0] == 26 && v[1] >= 2)) { g_lay.mixStride = 0x1578; g_lay.mix = 8; g_lay.ch = 8; g_lay.form = 0x18; }   // FL 26.2
     for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
         if (memcmp(sh[i].Name, ".text", 6) == 0) { g_flText = (unsigned char *)g_flBase + sh[i].VirtualAddress; g_flTextN = sh[i].Misc.VirtualSize; }
     for (i = 0; i < FA_N; i++) {
@@ -12629,8 +12675,8 @@ static int fl_addrs_resolve(void) {
 // Once FL has settled: offsets and vmt slots signatures can't find. Each failed check is named in bad.
 static int fl_text_has(const void *p) { return (const unsigned char *)p >= g_flText && (const unsigned char *)p < g_flText + g_flTextN; }
 static int ustr_ok(const wchar_t *s) { return !s || (((const uint16_t *)s)[-6] == 1200 && ((const uint16_t *)s)[-5] == 2); }   // UnicodeString header
-#define MIX_INDEX 0x28                 // mixer track: its own index (int)
-#define CH_INDEX  0x794                // channel object: its index (int)
+#define MIX_INDEX (g_lay.mix + 0x28)   // mixer track: its own index (int)
+#define CH_INDEX  (g_lay.ch + 0x794)   // channel object: its index (int)
 static int sane_mixer(void) {
     int n = **(int **)(g_flBase + (MIXCNT_VA - IMG_BASE)), t;
     if (n < 3 || n > 502) return 0;
@@ -12690,8 +12736,8 @@ static void sync_off_idle(void) {
     task_window_create();
     net_status(NET_ERR, "Sync is off: Pulp doesn't know this FL Studio (%S) yet", g_flBuild);
     sprintf_s(a, sizeof(a), "Pulp can't sync with this FL Studio (version %S), so nothing is shared: %s.\n\n"
-              "FL itself works normally. A Pulp update for this FL version is needed (Pulp was made for FL %S).",
-              g_flBuild, g_syncOff, PULP_FL_BUILD);
+              "FL itself works normally. A Pulp update for this FL version is needed (this Pulp was made on FL %S).",
+              g_flBuild, g_syncOff, PULP_FL_TESTED);
     gui_push(GUI_ALERT, a);
     while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
 }
