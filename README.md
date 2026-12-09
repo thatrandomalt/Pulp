@@ -147,7 +147,7 @@ or the mixer). Arrows, outlines and glows can't be clicked and never get in your
 
 ### Client
 1. Download `pulp-client-win64.zip` (`pulp.exe` and `pulp_engine.dll`) from the
-   [latest release](https://github.com/thatrandomalt/pulp/releases/latest), or build it
+   [latest release](https://github.com/thatrandomalt/Pulp/releases/latest), or build it
    (see [Building the client from source](#building-the-client-from-source)), and unzip it anywhere.
    Keep `pulp.exe` and `pulp_engine.dll` in the same folder.
 2. Double-click **`pulp.exe`**. The first time, it asks for:
