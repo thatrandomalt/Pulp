@@ -4,6 +4,11 @@
 export type Role = "leader" | "member";
 export type NotesMode = "lock" | "merge";
 export const CAP_NOTES_MERGE = "notes.merge";
+// Who is who: an id is on everyone's people list, so it proves nothing. A client with this cap gets a secret
+// token (the "token" message, before welcome; a new one on every join). While its id is in the session, a join
+// with that id must bring the token as `resume`: it then carries on as that person (role, sync-only), and the
+// old connection is closed. Without it: error "id_taken". An id nobody in the session has is free to take.
+export const CAP_TOKEN = "token";
 
 export interface UserInfo {
   id: string;
@@ -45,10 +50,11 @@ export type ClientMsg =
   // `password`: the server's PULP_PASSWORD (ignored when the server has none)
   // `room_password`: the room's own (optional); whoever creates a room sets it
   | { t: "host"; user: UserInfo; password?: string }
-  | { t: "join"; user: UserInfo; session: string; password?: string; room_password?: string; caps?: string[] }
+  | { t: "join"; user: UserInfo; session: string; password?: string; room_password?: string; caps?: string[]; resume?: string }
   // `notes`: when this creates the room, what happens when two people edit the same notes: "lock" (default) or
-  // "merge" (both kept; engine's notes.merge ops). `caps`: "notes.merge" = this client can merge
-  | { t: "join_room"; user: UserInfo; room: string; password?: string; room_password?: string; notes?: NotesMode; caps?: string[] } // join-or-create a named room
+  // "merge" (both kept; engine's notes.merge ops). `caps`: "notes.merge" = this client can merge, "token" (CAP_TOKEN)
+  // = it keeps a token; `resume`: the last token it got, to come back as itself
+  | { t: "join_room"; user: UserInfo; room: string; password?: string; room_password?: string; notes?: NotesMode; caps?: string[]; resume?: string } // join-or-create a named room
   | { t: "snapshot"; flp: string } // leader seeds/updates the project blob
   | { t: "project_swap"; flp: string } // leader only; replaces the project
   | { t: "op"; op: Op }
@@ -59,6 +65,7 @@ export type ClientMsg =
 
 // ---- server -> client ----
 export type ServerMsg =
+  | { t: "token"; token: string } // 64 hex (256 bits), only to its owner (CAP_TOKEN); never log it
   | { t: "welcome"; session: string; role: Role; you: UserInfo; peers: PeerInfo[]; notes: NotesMode }
   | { t: "snapshot"; flp: string | null; epoch: number }
   | { t: "op"; seq: number; from: string; op: Op }
@@ -67,7 +74,7 @@ export type ServerMsg =
   | { t: "lock_released"; key: UnitKey }
   | { t: "project_swap"; flp: string; epoch: number } // members: show resync notice, reload
   | { t: "presence"; peers: PeerInfo[]; leaderControls: boolean; banned: Array<UserInfo & { ip?: true }> } // (never the address)
-  | { t: "error"; code: string; msg: string }; // code "kicked": removed by the host (the connection closes)
+  | { t: "error"; code: string; msg: string }; // code "kicked": removed by the host, "id_taken" (the connection closes)
 
 export const LOCK_TTL_MS = 30_000; // safety auto-release if a client never releases
 export const PING_INTERVAL_MS = 15_000;

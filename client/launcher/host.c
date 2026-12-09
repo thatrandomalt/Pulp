@@ -48,6 +48,8 @@ typedef struct Client {
     Session *sess;
     char id[72], name[40], ip[64];                         // ip: the address it connects from (IP bans)
     int leader, sync;                                      // sync: sync-only (gets everything, sends nothing)
+    int wantsTok, hasTok;                                  // caps "token": it keeps a token to come back as itself
+    unsigned char tok[32];                                 //   (sha256 of the last one it was given: session_add)
     volatile LONG alive, closed, refs;
     CRITICAL_SECTION ql;
     HANDLE qev;
@@ -434,6 +436,18 @@ static void session_add(Session *s, Client *c) {
     Lock *l;
     int o;
     c->sess = s;
+    if (c->wantsTok) {                                    // a new secret on every join, only to its owner (server/src/protocol.ts CAP_TOKEN)
+        unsigned char r[32];
+        char hex[65];
+        c->hasTok = BCRYPT_SUCCESS(BCryptGenRandom(NULL, r, 32, BCRYPT_USE_SYSTEM_PREFERRED_RNG));
+        if (c->hasTok) {
+            tohex(r, 32, hex);
+            sha256(hex, 64, c->tok);
+            sprintf_s(m, sizeof(m), "{\"t\":\"token\",\"token\":\"%s\"}", hex);
+            send_str(c, m);
+            SecureZeroMemory(hex, sizeof(hex)); SecureZeroMemory(r, sizeof(r));
+        }
+    }
     peers_json(s, peers, sizeof(peers));
     js_esc(c->id, id, sizeof(id)); js_esc(c->name, nm, sizeof(nm)); js_esc(s->code, code, sizeof(code));
     sprintf_s(m, sizeof(m), "{\"t\":\"welcome\",\"session\":\"%s\",\"role\":\"%s\",\"you\":{\"id\":\"%s\",\"name\":\"%s\"},\"peers\":%s,\"notes\":\"%s\"}",
@@ -617,6 +631,12 @@ static void on_message(Client *c, char *msg, size_t n) {
         if (u) { js_str(js_get(u, "id"), raw, sizeof(raw)); clean(raw, c->id, 64); js_str(js_get(u, "name"), raw, sizeof(raw)); clean(raw, c->name, 24); }
         if (!c->id[0]) sprintf_s(c->id, sizeof(c->id), "anon-%u", (unsigned)GetTickCount());
         if (!c->name[0]) strcpy_s(c->name, sizeof(c->name), "Anonymous");
+        {
+            const char *cp = js_get(msg, "caps"), *ce = cp ? js_skip(cp) : NULL;
+            char caps[256] = "";
+            if (ce && ce - cp < (int)sizeof(caps)) memcpy(caps, cp, ce - cp);
+            c->wantsTok = strstr(caps, "\"token\"") != NULL;
+        }
         if (ip_locked(c->ip)) {
             SecureZeroMemory(pw, sizeof(pw));
             send_error(c, "too_many_failures", "Too many wrong passwords from your address: try again in a few minutes.");
@@ -660,6 +680,33 @@ static void on_message(Client *c, char *msg, size_t n) {
             InterlockedExchange(&c->closed, 1); SetEvent(c->qev);
             LeaveCriticalSection(&g_lk);
             return;
+        }
+        if (s) {   // the same id again: that person coming back (the old connection may linger until the ping notices it),
+            Client *o;   // so only with the token it was given: ids are on everyone's people list
+            for (o = g_clients; o && !(o != c && o->sess == s && strcmp(o->id, c->id) == 0); o = o->next) {}
+            if (o) {
+                char tok[80];
+                unsigned char h[32];
+                js_str(js_get(msg, "resume"), tok, sizeof(tok));
+                sha256(tok, strlen(tok), h);
+                if (!o->hasTok || !same32(h, o->tok)) {
+                    hlog("%s came with %s's id and no token: not let in", c->name, o->name);
+                    send_error(c, "id_taken", "Someone in this session already has your id. If that was you, connect again in a minute.");
+                    c->id[0] = 0;
+                    InterlockedExchange(&c->closed, 1); SetEvent(c->qev);
+                    LeaveCriticalSection(&g_lk);
+                    return;
+                }
+                c->leader = o->leader;                    // it carries on as itself: role, sync-only
+                c->sync = o->sync;
+                locks_drop(s, o->id);                     // (it let go of them when it dropped)
+                o->sess = NULL;                           // the old connection: closed, and its end leaves no session
+                InterlockedExchange(&o->closed, 1); SetEvent(o->qev);
+                hlog("%s reconnected to %s%s", c->name, room, c->leader ? " (leader)" : "");
+                session_add(s, c);
+                LeaveCriticalSection(&g_lk);
+                return;
+            }
         }
         if (!s) {
             s = (Session *)calloc(1, sizeof(Session));

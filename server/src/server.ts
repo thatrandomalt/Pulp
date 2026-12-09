@@ -2,7 +2,7 @@ import crypto from "crypto";
 import http from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import { handleBlob } from "./blobs";
-import { CAP_NOTES_MERGE, ClientMsg, PING_INTERVAL_MS, Role, UserInfo } from "./protocol";
+import { CAP_NOTES_MERGE, CAP_TOKEN, ClientMsg, PING_INTERVAL_MS, Role, UserInfo } from "./protocol";
 import { Client, Session, send } from "./session";
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -79,6 +79,25 @@ function cantMerge(ws: WebSocket, session: Session, caps: unknown): boolean {
   setTimeout(() => ws.close(4004, "notes_merge"), 200);
   return true;
 }
+
+// The same id again: that person coming back (their old connection may linger until the ping notices), so only
+// with their token (protocol.ts CAP_TOKEN). True when the join was dealt with here.
+function sameId(ws: WebSocket, conn: Conn, session: Session, client: Client, resume: unknown): boolean {
+  const prev = session.byId(client.user.id);
+  if (!prev) return false;
+  if (!session.resumeOk(prev, resume)) {
+    console.log(`[room ${session.code}] ${client.user.name} (${client.ip}) came with ${prev.user.name}'s id and no token: refused`);
+    fail(ws, "id_taken", "Someone in this session already has your id. If that was you, connect again in a minute.");
+    setTimeout(() => ws.close(4006, "id_taken"), 200);
+    return true;
+  }
+  conn.client = prev;
+  conn.session = session;
+  session.resume(prev, ws, client.ip, !!client.wantsToken);
+  console.log(`[room ${session.code}] ${prev.user.name} reconnected (${prev.role})`);
+  return true;
+}
+const wantsToken = (caps: unknown) => Array.isArray(caps) && caps.includes(CAP_TOKEN);
 
 function makeCode(): string {
   let code: string;
@@ -201,7 +220,7 @@ wss.on("connection", (ws, req) => {
         return;
       }
       if (msg.t === "host") {
-        const client: Client = { ws, user: sanitizeUser(msg.user), role: "leader", alive: true, ip };
+        const client: Client = { ws, user: sanitizeUser(msg.user), role: "leader", alive: true, ip };   // (old message: no token)
         const code = makeCode();
         const session = new Session(code, client, () => sessions.delete(code));
         sessions.set(code, session);
@@ -212,10 +231,11 @@ wss.on("connection", (ws, req) => {
       if (msg.t === "join") {
         const session = sessions.get(msg.session?.toUpperCase?.() ?? "");
         if (!session) return fail(ws, "no_session", "Session not found.");
-        const client: Client = { ws, user: sanitizeUser(msg.user), role: "member", alive: true, ip };
+        const client: Client = { ws, user: sanitizeUser(msg.user), role: "member", alive: true, ip, wantsToken: wantsToken(msg.caps) };
         if (!roomPasswordOk(session, msg.room_password)) return badRoomPassword(ws, ip, session.code, client.user);
         if (cantMerge(ws, session, msg.caps)) return;
         if (session.isBanned(client.user, ip)) return fail(ws, "kicked", "You were removed from this session. The host can let you back in");
+        if (sameId(ws, conn, session, client, msg.resume)) return;
         if (session.othersThan(client.user.id) >= MAX_PEOPLE) return full(ws, session.code);
         conn.client = client;
         conn.session = session;
@@ -228,7 +248,7 @@ wss.on("connection", (ws, req) => {
         const code = String(msg.room ?? "").toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 32) || "PULP";
         let session = sessions.get(code);
         if (!session) {
-          const client: Client = { ws, user: sanitizeUser(msg.user), role: "leader", alive: true, ip };
+          const client: Client = { ws, user: sanitizeUser(msg.user), role: "leader", alive: true, ip, wantsToken: wantsToken(msg.caps) };
           session = new Session(code, client, () => sessions.delete(code), msg.notes === "merge" ? "merge" : "lock");
           if (typeof msg.room_password === "string" && msg.room_password) session.passwordHash = sha256(msg.room_password);
           sessions.set(code, session);
@@ -236,7 +256,7 @@ wss.on("connection", (ws, req) => {
           conn.session = session;
           console.log(`[room ${code}] created by ${client.user.name} (leader)`);
         } else {
-          const client: Client = { ws, user: sanitizeUser(msg.user), role: "member", alive: true, ip };
+          const client: Client = { ws, user: sanitizeUser(msg.user), role: "member", alive: true, ip, wantsToken: wantsToken(msg.caps) };
           if (!roomPasswordOk(session, msg.room_password)) return badRoomPassword(ws, ip, code, client.user);
           if (cantMerge(ws, session, msg.caps)) return;
           if (session.isBanned(client.user, ip)) {
@@ -245,6 +265,7 @@ wss.on("connection", (ws, req) => {
             setTimeout(() => ws.close(4003, "kicked"), 200);
             return;
           }
+          if (sameId(ws, conn, session, client, msg.resume)) return;
           if (session.othersThan(client.user.id) >= MAX_PEOPLE) return full(ws, code);
           conn.client = client;
           conn.session = session;
@@ -258,7 +279,7 @@ wss.on("connection", (ws, req) => {
 
     // ---- in-session messages ----
     const { client, session } = conn as { client: Client; session: Session };
-    if (!session.has(client)) return; // removed (kick): nothing of theirs counts any more
+    if (!session.has(client) || client.ws !== ws) return; // removed (kick) or replaced (resume): nothing of theirs counts any more
     switch (msg.t) {
       case "snapshot":
         session.setSnapshot(client, msg.flp);
