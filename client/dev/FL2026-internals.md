@@ -696,6 +696,18 @@ wrong channels (a tester's session lost a channel's plugin that way). How it wor
   until the peers' ops that came before it are applied (up to 2 s).
 - A state check queued before channels or tracks moved is dropped (a moved unit has no baseline yet,
   and its index-dependent state looked like an edit) and taken again later.
+- A peer's add, delete or reorder is checked against FL's list right after FL's call: exactly one new
+  channel, the object `AddChannel` returned, at the place asked for; exactly the asked channel gone; the
+  asked order. The list is copied first (`chan_list` hands out FL's own array, which the call changes).
+  Anything else (a fault, a no-op, another channel) takes FL's list as it is and loads the leader's project
+  (`chan_out_of_step`). Before, a failed delete still shifted the bookkeeping: the next structure check
+  sent the channel back to everyone as new, and edits in between went one channel off. Ideas from
+  cashflowbeatz's Rooms 0.2.27 (upstream pull request #4).
+- A reorder this FL can't replay (not a permutation, or it moves channels outside the channel rack's
+  filter group, which FL's move works in) loads the leader's project too. It used to be skipped: the
+  channel count (`sc`) then stayed behind, `sc_rebase` applies ops made after an unknown change as they
+  are, and the peer's edits went to the wrong channels until the safety net (two 15 s digests). The
+  selection a remote reorder changes is restored even when FL's move faults.
 - Tests: `live_test.py chan_insert` (an insert, a burst of three, a delete and an insert together, a
   Clone) and `chan_race` (both insert at the same moment). The old engine failed all but the first.
 

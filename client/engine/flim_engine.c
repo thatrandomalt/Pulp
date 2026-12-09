@@ -1784,6 +1784,23 @@ static int index_of(void **list, int n, void *o) {
     return -1;
 }
 
+// FL's channel list isn't what a peer's channel op should have made it (FL faulted, did nothing, or did
+// something else): take the list as FL has it, with no map to carry baselines through, and load the leader's
+// project. Shifting the bookkeeping anyway sent later edits to the wrong channels. (Ideas from cashflowbeatz's
+// Rooms 0.2.27.)
+static void chan_out_of_step(const char *why) {
+    void **items;
+    int nm = chan_list(&items), i;
+    for (i = 0; items && i < nm; i++) { g_chU[i].hash = 0; g_chU[i].inst = plugin_inst(items[i]); g_chanPlugN[i] = 0; }
+    plug_agreed_reset(1, 0);
+    known_from_list();
+    slots_reread();
+    notes_rebaseline();
+    meta_rebase_channels();
+    InterlockedIncrement(&g_structGen);
+    resync(why);
+}
+
 // A peer's new channel at index a of the channel list everyone has (g_chKnown; it->mode = that list's
 // length then). FL's AddChannel(pos) puts it there, as FL's Clone does. A channel added here that isn't
 // sent yet stays put: the peer's goes next to the channel it follows in the shared list.
@@ -1803,8 +1820,21 @@ static void do_addch(const QItem *it) {
         resync("a channel added next to one deleted here");
         return;
     }
+    static void *was[MAX_CH];                               // (items is FL's own array: it changes with the add)
+    memcpy(was, items, sizeof(void *) * (size_t)n);
     __try { obj = g_addChannel(pos < n ? pos : -1, 0, 1); } __except (EXCEPTION_EXECUTE_HANDLER) { obj = NULL; }
-    if (!obj) { logmsg("chan.add: AddChannel failed"); DeleteFileA(it->path); free(it->path); resync("a channel FL didn't add"); return; }
+    if (!obj) { logmsg("chan.add: AddChannel failed"); DeleteFileA(it->path); free(it->path); chan_out_of_step("a channel FL didn't add"); return; }
+    {   // one new channel, the one FL returned, where it was asked to go, the others as they were
+        void **after;
+        int m = chan_list(&after), at = pos < n ? pos : n, i, ok = after && m == n + 1 && after[at] == obj;
+        for (i = 0; ok && i < n; i++) ok = after[i < at ? i : i + 1] == was[i];
+        if (!ok) {
+            logmsg("chan.add: FL didn't add the channel as asked (%d -> %d channels, at %d)", n, m, at);
+            DeleteFileA(it->path); free(it->path);
+            chan_out_of_step("FL didn't add a channel as asked");
+            return;
+        }
+    }
     memmove(g_chKnown + a + 1, g_chKnown + a, sizeof(void *) * (size_t)(nk - a));
     g_chKnown[a] = obj;
     g_nChKnown = nk + 1;
@@ -1837,7 +1867,19 @@ static void do_delch(const QItem *it) {
     }
     j = index_of(items, n, g_chKnown[a]);                  // -1: deleted here too, not sent yet
     if (j >= 0) {
-        __try { g_delChannel((unsigned)j, 0, DELCHAN_FLAGS); } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("chan.del faulted"); }
+        static void *was[MAX_CH];                           // (items is FL's own array: it changes with the delete)
+        void **after;
+        int m, i, ok = 1;
+        memcpy(was, items, sizeof(void *) * (size_t)n);
+        __try { g_delChannel((unsigned)j, 0, DELCHAN_FLAGS); } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("chan.del faulted"); ok = 0; }
+        m = chan_list(&after);                              // just that channel gone, the others as they were
+        ok = ok && (after || !m) && m == n - 1;
+        for (i = 0; ok && i < m; i++) ok = after[i] == was[i < j ? i : i + 1];
+        if (!ok) {
+            logmsg("chan.del: FL didn't delete channel %d as asked (%d -> %d channels)", j, n, m);
+            chan_out_of_step("FL didn't delete a channel as asked");
+            return;
+        }
     }
     units_shift_after_delete(a, nk);
     memmove(g_chKnown + a, g_chKnown + a + 1, sizeof(void *) * (size_t)(nk - a - 1));
@@ -1924,24 +1966,27 @@ static void do_order(const QItem *it) {
     {
         unsigned char seen[MAX_CH] = { 0 };
         for (i = 0; i < n; i++) {
-            if (from[i] < 0 || from[i] >= n || seen[from[i]]) { logmsg("chan.order: not a permutation; skipped"); return; }
+            if (from[i] < 0 || from[i] >= n || seen[from[i]]) { logmsg("chan.order: not a permutation"); resync("a channel order this FL can't read"); return; }
             seen[from[i]] = 1;
         }
     }
     for (i = 0; i < n; i++) { M[i] = items[i]; T[i] = items[from[i]]; }
+    // A reorder this FL can't replay is skipped, and then the counts no longer tell that the peer's later edits
+    // name channels by the new order: they went to the wrong channels until the safety net. So: the leader's project.
     int nf = chan_list_filtered(&filt), nd = 0;
-    if (!filt) return;
+    if (!filt) { resync("the channel rack's list couldn't be read"); return; }
     for (i = 0; i < n; i++) {
         int inF = index_of(filt, nf, M[i]) >= 0;
-        if (!inF && T[i] != M[i]) { logmsg("chan.order: channel %d is outside the rack's filter group; skipped", i); return; }
+        if (!inF && T[i] != M[i]) { logmsg("chan.order: channel %d is outside the rack's filter group", i); resync("channels reordered outside this channel rack's filter group"); return; }
         if (index_of(filt, nf, T[i]) >= 0) D[nd++] = T[i];
     }
-    if (nd != nf) { logmsg("chan.order: filter list mismatch (%d vs %d); skipped", nd, nf); return; }
-    void *obj = NULL; int arg = -1;
+    if (nd != nf) { logmsg("chan.order: filter list mismatch (%d vs %d)", nd, nf); resync("channels reordered in another channel rack filter"); return; }
+    void *obj = NULL; int arg = -1, nsel = 0;
     __try {
         obj = **(void ***)(g_flBase + (MOVEOBJ_VA - IMG_BASE));
         arg = **(int **)(g_flBase + (MOVEARG_VA - IMG_BASE));
         for (i = 0; i < n; i++) sel[i] = *((unsigned char *)M[i] + CH_SELECTED);
+        nsel = n;
         for (i = 0; i < nd; i++) {
             nf = chan_list_filtered(&filt);
             j = index_of(filt, nf, D[i]);
@@ -1956,27 +2001,19 @@ static void do_order(const QItem *it) {
                 j = j2;
             }
         }
-        for (i = 0; i < n; i++) *((unsigned char *)M[i] + CH_SELECTED) = sel[i];
     } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("chan.order faulted after %d moves", steps); }
+    for (i = 0; i < nsel; i++) {                      // our selection back, also after a fault (each on its own)
+        __try { *((unsigned char *)M[i] + CH_SELECTED) = sel[i]; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
     nm = chan_list(&items);
-    int ok = nm == n;
+    int ok = items && nm == n;
     for (i = 0; ok && i < n; i++) ok = items[i] == T[i];
-    if (ok) units_permute(from, n);
-    else {
-        // out of step with the peer's order: keep our bookkeeping consistent with what FL has
-        for (i = 0; i < nm; i++) { g_chU[i].hash = 0; g_chU[i].inst = plugin_inst(items[i]); g_chanPlugN[i] = 0; }
-        plug_agreed_reset(1, 0);
-    }
-    known_from_list();
-    if (ok) { chan_rebase(from, n); sc_done(SC_CH, from, n); }
-    else {                                            // no map to carry baselines through: take them as they are
-        slots_reread();
-        notes_rebaseline();
-        meta_rebase_channels();
-        InterlockedIncrement(&g_structGen);
-    }
     logmsg("CHAN reordered (remote): %d moves, %s", steps, ok ? "order matches" : "ORDER MISMATCH");
-    if (!ok) resync("FL didn't reorder the channels as asked");
+    if (!ok) { chan_out_of_step("FL didn't reorder the channels as asked"); return; }
+    units_permute(from, n);
+    known_from_list();
+    chan_rebase(from, n);
+    sc_done(SC_CH, from, n);
 }
 
 // A new channel goes out at once, at its index i (n0: the others' channel count before it), with
