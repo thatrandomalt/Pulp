@@ -547,7 +547,7 @@ art/                    the orange logo by Kanomoly: Orange.ai and Orange.svg (t
 - **[cashflowbeatz](https://github.com/cashflowbeatz)** wrote the note merging (`client/common/flim_notes_crdt.h`,
   used unchanged) and found fixes in upstream flim that Pulp adapted, such as big note edits getting dropped.
   The glow for others' edits is adapted from upstream flim too.
-- **Kanomoly** drew the orange logo (`art/`), which is Pulp's icon and FL startup splash.
+- **[Kanomoly](https://www.youtube.com/@Kanomoly)** drew the orange logo (`art/`), which is Pulp's icon and FL startup splash.
 
 ---
 
