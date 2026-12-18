@@ -875,7 +875,13 @@ static void crash_collect(HWND dlg, HANDLE proc) {
     add_newer(&L, dir, &start, 0);
     GetTempPathW(MAX_PATH, tmp);
     swprintf_s(dir, MAX_PATH * 2, L"%spulp_crash_%lu.dmp", tmp, pid);
-    if (GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES) list_add(&L, dir, NULL);
+    {   // an empty one: the fault came while FL was quitting and nothing got written (no crash of its own then)
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        if (GetFileAttributesExW(dir, GetFileExInfoStandard, &fa)) {
+            if (fa.nFileSizeLow || fa.nFileSizeHigh) list_add(&L, dir, NULL);
+            else DeleteFileW(dir);
+        }
+    }
     // 0xCFFFFFFF: Windows closed FL while it wasn't responding ("Close the program"); Task Manager gives 1
     closedHung = code == 0xCFFFFFFFu;
     crashed = L.n > 0 || (code >= 0xC0000000u && code < 0xD0000000u);      // an exception code

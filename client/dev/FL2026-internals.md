@@ -1419,6 +1419,20 @@ such projects went out with no samples at all.
   26.2.1.5870 and .5875) syncs; a joiner on an older line leaves the session with "update FL Studio to
   join" (`g_flOld`); a joiner on a newer line stays, warned that the host's FL won't show or sync what only
   newer FLs have. Pulps from before this send no `"fl"` and aren't checked.
+  Once a joiner is leaving that way it ignores every other hello (one popup: the FL one), and the leader
+  logs who couldn't join and why (log only). The Pulp check compares the version alone: the build time
+  differs between any two builds of the same code (the release, a copy built from it), and comparing it
+  showed everyone "X is on Pulp 26.12.09.3 and you're on 26.12.09.3" popups whenever someone joined.
+- **A join reloads only the joiner (after 26.12.09.3).** The leader's answer to a `state.req` (a join, or a
+  member's own re-sync) is `project.load` with `"asked":1` up front (a blob reference carries it too,
+  `big_put`). Members that have the song and didn't ask skip it (`project_for_another`), before downloading
+  anything: they used to reload the whole song on every join, which closed their plugin windows and
+  stopped playback. An asked project leaves the project number (`"ep"`) as it is, so the others' edits on
+  their way stay valid; the joiner takes the number as usual. The leader's own project changes (opening a
+  song, "Resync from host") still go to everyone.
+- **A project opens no plugin windows.** Every project the leader sends has each plugin record's
+  editor-open bit cleared (`send_project`, `editors_closed_cb`; the bit is the one `winbytes_keep` keeps
+  local for single states). The leader's open editors used to pop up on everyone who loaded it.
 - **"Made with a newer FL" question.** Loading a project or `.fst` saved by a newer FL makes FL ask
   "This project/preset has been created using a more recent version of FL Studio (|x|) than yours
   (|y|)... continue loading?" (Yes / No / Get latest version, through `MSGBOX2_VA` = `sub_9636A0`;
@@ -1528,7 +1542,11 @@ goes the same way (`notes_merge_repair`). A clone's notes go out as a full state
 `do_clips` / merge compare before and after (`glow_changed`), params go to `glow_param`; `glow_update` runs on CUR_TIMER.
 Hidden while FL is minimized or Show cursors is off, and where another window covers the spot (PULP_CURSOR_NOCOVER=1 for tests).
 
-- A channel's plugin window: object +0x150 -> form, form +0x45c -> HWND (`CHAN_FORM`). Upstream's +0xb8 is FL 25's; on a
+- A channel's plugin window: object +0x150 -> form, form +0x45c -> HWND (`CHAN_FORM`). FPC leaves +0x150 NULL; its
+  window (and every channel's, the Sampler's too) is also reached the way an effect slot's is: object +0xb8 -> ref, ref
+  +8 -> form (`FX_FORMREF`; checked on 26.2.2). `unit_form` takes +0x150, else that. A holder's vmt +0xE0
+  (`HOLDER_SHOW_VSLOT`) shows (1) / hides (0) the window, channels and slots alike; Pulp closes every open one with it
+  before it loads a whole project (`editors_close_all`): loading over an open FPC editor crashed testers' FLs. Upstream's +0xb8 is FL 25's; on a
   channel in FL 2026 it holds an object whose +0x45c stays 0. Found with the window open by walking the channel's offsets.
   A mixer slot's is one step further: +0xb8 -> +0x8 -> form (`unit_form`, section 5).
 - FL 2026's form classes under the main form: `TStepSeqForm` (channel rack), `TFXForm` (mixer), `TEventEditForm`.

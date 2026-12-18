@@ -22,7 +22,7 @@ def probe(pid):
     try: p = fl.Probe(pid)
     except Exception:
         fl.inject(pid); time.sleep(0.5); p = fl.Probe(pid)
-    p.v, p.ver = build_vas(pid)
+    p.v, p.ver, p.dll = build_vas(pid)
     return p
 
 # The FL addresses of the build pid runs: flsigs.py --json on its FLEngine_x64.dll (cached per DLL).
@@ -41,7 +41,7 @@ def build_vas(pid):
                              text=True, env=dict(os.environ, FLRE_DLL=dll)).stdout
         json.loads(out)
         open(cache, 'w').write(out)
-    return json.load(open(cache)), ver
+    return json.load(open(cache)), ver, dll
 
 def file_ver(path):                                             # (a, b, c, d) of a.b.c.d
     v = ctypes.WinDLL('version')
@@ -65,18 +65,46 @@ def V(p, name):
     return globals()[name]
 
 # A 26.1.7.5654 VA (the tests' own constants) in p's FL: as is there; elsewhere the engine's row of that VA (its
-# signature), or the tests' extra functions and globals below (found with the two-DLL diff, FL2026-internals.md
-# "FL 26.2").
+# signature), or one of the tests' own functions and globals below, found by signature too.
 ROWS = {int(v, 16): n for n, v in re.findall(r'^FLA\((\w+),\s*(0x[0-9a-fA-F]+)', open(os.path.join(
         os.path.dirname(os.path.abspath(__file__)), '..', 'engine', 'fl_addrs.h')).read(), re.M)}
-MOVED = {(26, 2, 1, 5875): {0xf82530: 0xf39380, 0xf825b0: 0xf39400, 0x1005590: 0xfc0450, 0x1191a50: 0x116ab70,
-                            0x1233b30: 0x129b7f0, 0x127c2a0: 0x1263d80, 0x12d4140: 0x12c1930, 0x12eb580: 0x12d9660,
-                            0x12f38f0: 0x12e1af0, 0x15e25f8: 0x15c55a8, 0x15e2c38: 0x15c5ba8, 0x16bcca8: 0x169b9d8,
-                            0x193fb0c: 0x193e02c}}
+# 26.1.7.5654 VA -> [off, nx, pattern] (as in fl_addrs.h: off < 0 = the function's first bytes, else a rip-relative
+# reference to it). Made by flsigs_joint.py's joint() / by_reference() from 26.1.7.5654 and 26.2.1.5875; found once
+# in 26.2.2.5885 too.
+TEST_SIGS = {
+    0xf82530: [-1, 0, "53 48 83 ec 20 89 cb b9 1c 00 00 00 e8 ?? ?? ?? ?? 48 89 c1 48 c7 01 00"],   # new link record
+    0xf825b0: [-1, 0, "55 53 48 83 ec 18 48 8b ec b2 01 4d 33 c0 44 8b 49 10 41 83 e9 02 44 89"],   # links sort
+    0x1005590: [-1, 0, "41 56 41 55 57 56 53 48 83 ec 20 48 89 cb 48 89 d6 45 84 c0 74 ?? 48 89"],  # Clone's copy
+    0x1191a50: [-1, 0, "55 53 48 81 ec 58 01 00 00 48 8b ec 48 c7 45 30 00 00 00 00 48 c7 45 38"],  # create automation clip
+    0x1233b30: [1, 5, "e8 ?? ?? ?? ?? eb ?? 48 8b 05 ?? ?? ?? ?? 48 8b 15 ?? ?? ?? ?? 4c 63 41 10"],  # move an effect's slot
+    0x127c2a0: [-1, 0, "55 56 53 48 83 ec 30 48 8b ec 89 cb 40 89 d6 44 88 45 60 40 89 f1 80 f9"],  # mixer solo
+    0x12d4140: [-1, 0, "55 41 56 41 55 57 56 53 48 83 ec 68 48 8b ec 48 89 4d 28 44 89 45 34 44"],  # set a step
+    0x12eb580: [-1, 0, "55 53 48 81 ec d8 00 00 00 48 8b ec 48 c7 85 b8 00 00 00 00 00 00 00 48"],  # move playlist tracks
+    0x12f38f0: [-1, 0, "55 56 53 48 81 ec d0 07 00 00 48 8b ec 48 c7 45 30 00 00 00 00 48 c7 45"],  # audio track link
+    0x15e25f8: [3, 7, "48 8b 05 ?? ?? ?? ?? f2 0f 2a 08 f2 0f 5e c1 e8 ?? ?? ?? ?? 8b f0 83 e6"],     # PPQ
+    0x15e2c38: [3, 7, "48 8b 05 ?? ?? ?? ?? 48 8b 8b b4 12 00 00 48 89 08 48 8b 05 ?? ?? ?? ??"],     # the slot whose menu is open
+    0x16bcca8: [3, 7, "48 8d 0d ?? ?? ?? ?? 48 8b 55 58 e8 ?? ?? ?? ?? 48 8b 4d 38 e8 ?? ?? ??"],     # the open handler's file name
+    0x193fb0c: [2, 7, "83 3d ?? ?? ?? ?? 00 74 ?? 83 3d ?? ?? ?? ?? 00 7f ?? 33 c0 eb ?? b0 01"],     # FL is playing
+}
+def test_vas(dll):                                              # TEST_SIGS found in dll (cached per DLL)
+    st = os.stat(dll)
+    cache = os.path.join(os.environ['TEMP'], 'pulp_testvas_%d_%d.json' % (st.st_size, int(st.st_mtime)))
+    if os.path.exists(cache): return {int(k): v for k, v in json.load(open(cache)).items()}
+    import pefile
+    t = next(s for s in pefile.PE(dll, fast_load=True).sections if s.Name.rstrip(b'\0') == b'.text')
+    data, base, out = t.get_data(), 0x400000 + t.VirtualAddress, {}
+    for va, (off, nx, pat) in TEST_SIGS.items():
+        rx = re.compile(b''.join(b'.' if x == '??' else re.escape(bytes([int(x, 16)])) for x in pat.split()), re.S)
+        hits = [m.start() for m in rx.finditer(data)][:2]
+        if len(hits) == 1:
+            at = hits[0]
+            out[va] = base + at if off < 0 else base + at + nx + struct.unpack_from('<i', data, at + off)[0]
+    json.dump({str(k): v for k, v in out.items()}, open(cache, 'w'))
+    return out
 def F(p, va):
     if p.ver == (26, 1, 7, 5654): return va
     if va in ROWS: return p.v[ROWS[va]]
-    return MOVED[p.ver][va]
+    return test_vas(p.dll)[va]
 
 def ustr(p, addr): return p.ustr(addr) if addr else ''
 def va(p, addr): return addr - p.base + 0x400000                # absolute (e.g. from a vmt) -> VA for p.call

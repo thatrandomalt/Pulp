@@ -446,7 +446,8 @@ int main(void) {
     {   // FL address signatures, on each FL's FLEngine_x64.dll here mapped as an image (not run): the installed
         // FL and a copy of the oldest supported one (PULP_FL_BUILD, whose table they must equal)
         static const wchar_t *DLLS[] = { L"C:\\Program Files\\Image-Line\\FL Studio 2026\\FLEngine_x64.dll",
-                                         L"C:\\FL Studio 2026 (26.1.7)\\FLEngine_x64.dll" };
+                                         L"C:\\FL Studio 2026 (26.1.7)\\FLEngine_x64.dll",
+                                         L"C:\\FL Studio 2026 (26.2.1 engine)\\FLEngine_x64.dll" };   // (just the DLL)
         static const unsigned char t[] = { 1, 2, 3, 0xcc, 0xcc, 0xcc, 0xcc, 9, 1, 2, 3 };
         const unsigned char *at = NULL;
         uint32_t fixed[FA_N];
@@ -456,7 +457,7 @@ int main(void) {
         CHECK(sig_find(t, sizeof(t), "03 09", &at) == 0);
         CHECK(sig_find(t, sizeof(t), "02 03 ?? ??", &at) == 1 && at == t + 1);   // the one at t + 9 would run past the end
         memcpy(fixed, g_va, sizeof(fixed));
-        for (k = 0; k < 2; k++) {
+        for (k = 0; k < (int)(sizeof(DLLS) / sizeof(DLLS[0])); k++) {
             HMODULE m = LoadLibraryExW(DLLS[k], NULL, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
             WORD v[4] = { 0 };
             wchar_t ver[32];

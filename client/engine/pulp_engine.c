@@ -9,7 +9,7 @@
 //            FL's own preset saver) is sent on plugin add/replace, preset-sized param
 //            bursts, or hash changes found by a slow sweep (e.g. Serum wavetables), and
 //            applied with FL's preset loader. Channel add/delete are replayed too.
-//  - JOIN: a member sends state.req; the leader answers with plug.full + state.full
+//  - JOIN: a member sends state.req; the leader answers with its project, "asked" (only that member loads it)
 //  - APPLY: inbound param.set is queued and executed on FL's main thread
 //           (WH_GETMESSAGE hook) via ProcessRECEvent(REC_UpdateValue|REC_UpdateControl)
 //  - LOCKS: a param is locked while we tweak it, released after a short idle;
@@ -162,6 +162,7 @@ static void arr_known_take(void);
 static int  arr_count(void);
 static char *arr_obj(int arr);
 static int g_haveSong;
+static int  project_for_another(const char *m);
 static int  input_recent(DWORD now);
 static void units_capture_all(void);
 static int  closing_now(void);
@@ -4465,10 +4466,24 @@ static void proj_rebaseline(void) {
     InterlockedIncrement(&g_structGen);
 }
 
-// {"t":"op","op":{"kind":"project.load","name":"<utf8>","data":"<b64>"}}
-static void send_project(const unsigned char *d, size_t n, const wchar_t *name) {
+// A project for the others opens no plugin windows: what's open is each person's own view, and the leader's
+// open editors popped up on everyone who loaded it (each record's editor-open bit, WinBytes above, cleared).
+static int editors_closed_cb(void *ctx, int id, const unsigned char *p, size_t n, size_t at, size_t end) {
+    (void)ctx; (void)at; (void)end;
+    if (id == EV_NEWPLUGIN && n >= 52) ((unsigned char *)p)[16] &= (unsigned char)~1;
+    return 1;
+}
+
+// {"t":"op","op":{"kind":"project.load","name":"<utf8>","data":"<b64>"[,"asked":1]}}
+// asked: the answer to one member's state.req (it joins or re-syncs). Only that member loads it: the others
+// have the song already, and reloading it on every join closed their plugin windows and stopped their
+// playback. The project number stays (the others carry on with what they have, their edits on the way are
+// still good); a member that loads it takes it as usual. Without "asked", everyone loads it (the leader opened
+// a project, or its "Resync from host").
+static void send_project(unsigned char *d, size_t n, const wchar_t *name, int asked) {
     char nm[MAX_PATH * 3], esc[MAX_PATH * 6];
     int i, o = 0;
+    flp_walk(d, n, editors_closed_cb, NULL);
     nm[0] = 0;
     if (name && *name) WideCharToMultiByte(CP_UTF8, 0, name, -1, nm, sizeof(nm), NULL, NULL);
     for (i = 0; nm[i] && o < (int)sizeof(esc) - 7; i++) {
@@ -4480,12 +4495,14 @@ static void send_project(const unsigned char *d, size_t n, const wchar_t *name) 
     esc[o] = 0;
     size_t cap = strlen(esc) + (n + 2) / 3 * 4 + 128;
     char *m = (char *)malloc(cap);
-    int len = sprintf_s(m, cap, "{\"t\":\"op\",\"op\":{\"kind\":\"project.load\",\"name\":\"%s\",\"data\":\"", esc);
+    int len = sprintf_s(m, cap, "{\"t\":\"op\",\"op\":{\"kind\":\"project.load\",%s\"name\":\"%s\",\"data\":\"",
+                        asked ? "\"asked\":1," : "", esc);           // (up front: a blob reference carries it, big_put)
     b64enc(d, (int)n, m + len);
     strcat_s(m, cap, "\"}}");
-    InterlockedIncrement(&g_projEpoch);                       // (stamped on it: the members take it)
+    if (!asked) InterlockedIncrement(&g_projEpoch);           // (stamped on it: the members take it)
     ws_send_samples(m, d, n);
-    logmsg("PROJECT sent %S (%zu bytes, project %ld)", (name && *name) ? name : L"(untitled)", n, g_projEpoch);
+    logmsg("PROJECT sent %S (%zu bytes, project %ld)%s", (name && *name) ? name : L"(untitled)", n, g_projEpoch,
+           asked ? " to the member who asked" : "");
     if (g_notesMerge) notes_merge_send_all();                 // (the note identities aren't in the file)
 }
 
@@ -4562,10 +4579,10 @@ static void leader_project_loaded(void) {
         }
         d = read_file_w(cur, &n);
         if (d && solo_scan()) { int t = 0; flp_walk(d, n, solostrip_cb, &t); }
-        if (d) { send_project(d, n, base_name(cur)); free(d); return; }
+        if (d) { send_project(d, n, base_name(cur), 0); free(d); return; }
     }
     d = project_snapshot(&n);
-    if (d) { send_project(d, n, NULL); free(d); }
+    if (d) { send_project(d, n, NULL, 0); free(d); }
 }
 
 static void proj_end(void) {
@@ -4673,12 +4690,32 @@ static int newchan_cb(void *ctx, int id, const unsigned char *p, size_t n, size_
     if (id == EV_NEWCHAN) (*(int *)ctx)++;
     return 1;
 }
+// Before Pulp loads a whole project: the plugin windows that are open get closed first, the way they are when
+// FL's own File > Open replaces the plugins. A load over an open FPC editor made FL fail ("Control '' has no
+// parent window") and then die (heap corruption, exit 0xC0000374). The load opens none (send_project).
+#define HOLDER_SHOW_VSLOT (0xE0 / 8)   // plugin holder (channel / effect slot) vmt: ShowEditor(self, show 1/0)
+typedef void (*holdershow_t)(void *holder, int show);
+static int editors_close_all(void) {
+    void **items;
+    int n = chan_list(&items), i, t, s, k = 0;
+    __try {
+        for (i = 0; i < n && items; i++)
+            if (unit_form(U_CH, i, 0)) { ((holdershow_t)(*(void ***)items[i])[HOLDER_SHOW_VSLOT])(items[i], 0); k++; }
+        for (t = 0; t < mix_count() && t < MAX_MIX; t++)
+            for (s = 0; s < MAX_FX_SLOTS; s++)
+                if (unit_form(U_FX, t, s)) { void *o = fx_obj(t, s); ((holdershow_t)(*(void ***)o)[HOLDER_SHOW_VSLOT])(o, 0); k++; }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("PROJECT closing plugin windows faulted"); }
+    return k;
+}
+
 static void do_projload(const QItem *it) {
     const wchar_t *path = (const wchar_t *)it->path;
     void *form = fl_form(), *proj = fl_project();
     char r = 0;
+    int closed;
     DWORD t0 = GetTickCount();
     if (!form || !proj) { logmsg("PROJECT load: FL objects not found"); return; }
+    if ((closed = editors_close_all()) > 0) logmsg("PROJECT closed %d plugin window(s) before loading", closed);
     view_save();                                              // (do_projdone puts this FL's own view back)
     {   // how many channels it has: a load cancelled half-way ends with fewer (do_projdone)
         size_t n = 0;
@@ -4742,8 +4779,9 @@ static void resync_tick(DWORD now) {
     if (g_resyncPending && now - g_resyncAt >= RESYNC_MS && !g_projBusy) resync("a re-sync that waited for its turn");
 }
 
-// Leader: a member asked for the project (join or re-sync).
-static void do_projsnap(void) {
+// Leader: a member asked for the project (join or re-sync: asked, only it loads it), or our "Resync from host"
+// (everyone).
+static void do_projsnap(int asked) {
     wchar_t cur[MAX_PATH];
     size_t n = 0;
     unsigned char *d;
@@ -4755,7 +4793,7 @@ static void do_projsnap(void) {
     d = project_snapshot(&n);
     if (!d) return;
     fl_ustr(PROJNAME_VA, cur, MAX_PATH);
-    send_project(d, n, cur[0] ? base_name(cur) : NULL);
+    send_project(d, n, cur[0] ? base_name(cur) : NULL, asked);
     free(d);
 }
 
@@ -6458,8 +6496,8 @@ static HWND unit_form(int unit, int a, int b) {
     if (!obj) return NULL;
     __try {
         char *form = NULL;
-        if (unit == U_CH) form = *(char **)((char *)obj + CHAN_FORM);
-        else { char *r = *(char **)((char *)obj + FX_FORMREF); if (r) form = *(char **)(r + 8); }
+        if (unit == U_CH) form = *(char **)((char *)obj + CHAN_FORM);   // (a Sampler; FPC leaves it NULL: the ref below)
+        if (!form) { char *r = *(char **)((char *)obj + FX_FORMREF); if (r) form = *(char **)(r + 8); }
         if (form) h = (HWND)(uintptr_t)*(uint32_t *)(form + ED_HWND);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
     return h && IsWindow(h) && wnd_class_is(h, "TPluginForm") && IsWindowVisible(h) ? h : NULL;
@@ -7843,7 +7881,7 @@ static void run_task_inner(const QItem *it) {
         }
         do_projload(it); free(it->path); break;
     case T_PROJDONE: do_projdone(); break;
-    case T_PROJSNAP: do_projsnap(); break;
+    case T_PROJSNAP: do_projsnap(it->mode); break;
     case T_CLIPSNAP: do_clipsnap(it); break;
     case T_CLIPS:  do_clips(it); free(it->order); break;
     case T_UNITREVERT: do_unitrevert(it); free(it->path); break;
@@ -9253,9 +9291,11 @@ static void digest_tick(DWORD now) {
     resync(why);
 }
 
-// Everyone in a session needs the same Pulp: ops change between builds, and one can misread or skip what
-// another sends. Who joins says its version and build time ("ask":1), the others answer with theirs. (The
-// version is the push date, so two builds of one day share it.)
+// Everyone in a session needs the same Pulp: ops change between versions, and one can misread or skip what
+// another sends. Who joins says its version ("ask":1), the others answer with theirs. Only the version counts:
+// every release has its own (pulp_version.h), and two builds of the same code (the release, a copy built from
+// it) differ in their build time, which goes in the log only. (Pulps up to 26.12.09.3 compared the build time
+// too, so they still warn about the same version built at another time.)
 // ponytail: pulps older than this one say nothing, so they aren't noticed.
 // FL: the hello also says the FL build and whether the sender leads. Builds of one FL line (same major.minor.patch,
 // 26.2.1.x) sync together. The leader ("the host" to users) has the project everyone loads, so its FL decides:
@@ -9287,7 +9327,17 @@ static void on_hello(const char *m) {
     json_str(m, "\"build\":\"", build, sizeof(build));
     json_str(m, "\"from\":\"", from, sizeof(from));
     json_str(m, "\"fl\":\"", fl, sizeof(fl));
-    if (strstr(m, "\"ask\":1")) hello_send(0);
+    if (g_flOld) return;                                    // we're leaving (the host's FL is newer): that's the one message
+    if (strstr(m, "\"ask\":1")) {
+        hello_send(0);
+        if (fl[0] && g_isLeader && fl_line_cmp(fl, g_flBuild) < 0) {   // they'll be told to update and leave: say so here, quietly
+            peer_name(from, who, sizeof(who));
+            sprintf_s(text, sizeof(text), "%s couldn't join: their FL Studio (%s) is older than yours (%S). Pulp asked them to update it.",
+                      who, fl, g_flBuild);
+            logmsg("NET %s", text);
+            gui_push(GUI_LOG, text);
+        }
+    }
     if (fl[0] && strstr(m, "\"lead\":1") && !g_isLeader) {
         int c = fl_line_cmp(fl, g_flBuild);
         if (c > 0) {                                        // the host's FL is newer: leave (netThread says why)
@@ -9308,14 +9358,14 @@ static void on_hello(const char *m) {
             gui_push(GUI_ALERT, text);
         }
     }
-    if (strcmp(ver, PULP_VERSION) == 0 && strcmp(build, PULP_BUILD) == 0) return;
+    if (strcmp(ver, PULP_VERSION) == 0) return;
     for (i = 0; i < nsaid && strcmp(said[i], from) != 0; i++) {}
     if (i < nsaid) return;
     if (nsaid < 16) strcpy_s(said[nsaid++], sizeof(said[0]), from);
     peer_name(from, who, sizeof(who));
     logmsg("NET %s runs Pulp %s (built %s), this is %s (built %s): some changes may not sync", who, ver, build, PULP_VERSION, PULP_BUILD);
-    sprintf_s(text, sizeof(text), "%s is on Pulp %s (built %s) and you're on %s (built %s).\n\nEveryone in a session needs "
-              "the same Pulp, or some changes won't reach everyone. Update to the newest one.", who, ver, build, PULP_VERSION, PULP_BUILD);
+    sprintf_s(text, sizeof(text), "%s is on Pulp %s and you're on %s.\n\nEveryone in a session needs the same Pulp, or some "
+              "changes won't reach everyone. Update to the newest one.", who, ver[0] ? ver : "(an old version)", PULP_VERSION);
     gui_push(GUI_ALERT, text);
 }
 
@@ -9429,7 +9479,13 @@ static void handle_msg_body(const char *m) {    uint32_t id, v;
     int unit, a, b;
     char *path;
     if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"project.load\"")) {
-        if (!g_isLeader) on_project_load(m);
+        // the leader's answer to another member's state.req (send_project "asked"): we have the song and didn't ask
+        if (project_for_another(m)) {
+            char from[64] = "", who[64];
+            json_str(m, "\"from\":\"", from, sizeof(from));
+            peer_name(from, who, sizeof(who));
+            logmsg("PROJECT %s sent its project to someone joining or re-syncing: not reloaded here", who);
+        } else if (!g_isLeader) on_project_load(m);
         return;
     }
     if (strstr(m, "\"t\":\"op\"") && (strstr(m, "\"kind\":\"alive\"") || strstr(m, "\"kind\":\"saving\""))) { leader_signal(m); return; }
@@ -9441,8 +9497,8 @@ static void handle_msg_body(const char *m) {    uint32_t id, v;
     }
     if (hold_if_loading(m)) return;
     if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"state.req\"")) {
-        // join / member re-sync: send the project (mid-load, the load's own broadcast covers it)
-        if (g_isLeader && !g_projBusy) enqueue_unit(T_PROJSNAP, 0, 0, 0, 0, NULL);
+        // join / member re-sync: send the project, for that member (mid-load, the load's own broadcast covers it)
+        if (g_isLeader && !g_projBusy) enqueue_unit(T_PROJSNAP, 0, 0, 0, 1, NULL);
     } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"plug.full\"")) {
         if (!g_isLeader) apply_plug_full(m);
     } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"plug.state\"")) {
@@ -10722,6 +10778,12 @@ out:
 // thread fetches it and handles it as if it had come as is; later ops wait behind it.
 #define BIG_MSG (32 * 1024)
 static int is_big_ref(const char *m) { return strstr(m, "\"kind\":\"big\"") && strstr(m, "\"t\":\"op\""); }
+// Member: the leader's project for another member who asked (send_project "asked"; its blob reference says so
+// too): we have the song and didn't ask, so it isn't ours to load, nor to download.
+static int project_for_another(const char *m) {
+    return !g_isLeader && g_haveSong && !g_projAskedAt && strstr(m, "\"asked\":1") &&
+           (strstr(m, "\"kind\":\"project.load\"") || is_big_ref(m));
+}
 
 static void big_path(const char *hex, wchar_t *out) { swprintf_s(out, MAX_PATH, L"%S\\big_%.16S.txt", g_tmpDir, hex); }
 
@@ -10753,7 +10815,10 @@ static char *big_put(const char *msg) {
     if (g_peersJson[0]) net_show_connected(g_peersJson);
     if (st != 200 && st != 201) { logmsg("NET a %zu-byte message couldn't go to the blob store (HTTP %lu): sent on the WebSocket", n, st); return NULL; }
     ref = (char *)malloc(400);
-    sprintf_s(ref, 400, "{\"t\":\"op\",\"op\":{\"kind\":\"big\",\"h\":\"%s\",\"n\":%zu%s%s}}", hex, n, key[0] ? "," : "", key);
+    // a project for one member: the others needn't download it. (Anywhere in the op: its sample list goes first,
+    // and base64 data and escaped names can't hold the quoted key.)
+    sprintf_s(ref, 400, "{\"t\":\"op\",\"op\":{\"kind\":\"big\",\"h\":\"%s\",\"n\":%zu%s%s%s}}", hex, n, key[0] ? "," : "", key,
+              strstr(msg, "\"kind\":\"project.load\"") && strstr(msg, "\"asked\":1") ? ",\"asked\":1" : "");
     logmsg("NET sent a %zu-byte message through the blob store (%.12s)", n, hex);
     return ref;
 }
@@ -11575,6 +11640,14 @@ static DWORD WINAPI inThread(LPVOID p) {
             if (!g_inHead) g_inTail = NULL;
             g_inBusy = 1;
             LeaveCriticalSection(&g_inLock);
+            if (project_for_another(it->msg)) {
+                char from[64] = "", who[64];
+                json_str(it->msg, "\"from\":\"", from, sizeof(from));
+                peer_name(from, who, sizeof(who));
+                logmsg("PROJECT %s sent its project to someone joining or re-syncing: not reloaded here", who);
+                free(it->msg); free(it);
+                continue;
+            }
             if (is_big_ref(it->msg)) {
                 char *real = big_get(it->msg);
                 free(it->msg);

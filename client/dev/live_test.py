@@ -1549,6 +1549,39 @@ def t_kick():
     x = RawWs('raw-y-%d' % os.getpid(), 'RawY'); x.pump(1.5); x.close()
     check('...and so can others from that address', lambda: [m['t'] for m in x.got][:1], lambda: ['welcome'], wait=0)
 
+# Someone joins: only they load the leader's project ("asked"), the others keep working (no reload, their plugin
+# windows stay as they are), and the project opens no plugin windows anywhere. A joiner on an older FL line is
+# named in the leader's log; the same Pulp version built at another time is no reason to warn.
+def t_join_other():
+    import ctypes
+    u = ctypes.windll.user32
+    def vis(pid): return sorted(k for p, h, c, ti in fl.windows((pid,)) for k, cc in [(h, c)] + fl.children(h) if cc == 'TPluginForm' and u.IsWindowVisible(k))
+    PULP_VER = re.search(r'PULP_VERSION\s+"([^"]+)"', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'common',
+                                                                         'pulp_version.h')).read()).group(1)
+    o = chans(a)[0]; show = va(a, a.q(a.q(o) + 0xE0)); a.call(show, o, 1); time.sleep(1.5)   # a plugin window open on A
+    b_before = len(vis(B))
+    pos = os.path.getsize(LOG)
+    r = RawWs('fl-joincheck-%d-%d' % (os.getpid(), int(time.time())), 'Joiner'); r.pump(1)   # (a Pulp warns once per person)
+    r.send({'t': 'op', 'op': {'kind': 'hello', 'ver': PULP_VER, 'build': 'another build', 'ask': 1, 'fl': '26.1.0.1', 'lead': 0}})
+    r.send({'t': 'op', 'op': {'kind': 'state.req'}})
+    r.pump(10)
+    proj = [m for m in r.got if m.get('op', {}).get('kind') in ('project.load', 'big')]   # (a big project comes as a blob reference,
+    check('join: the joiner gets the project, marked asked', lambda: any(m['op'].get('asked') == 1 for m in proj), lambda: True)   # like other big ops)
+    check('join: B doesn\'t reload for it', lambda: (logged(pos, B, 'not reloaded here', 5), logged(pos, B, 'PROJECT received')), lambda: (True, False), wait=0)
+    check('join: the leader logs the older FL', lambda: logged(pos, A, "couldn't join: their FL Studio (26.1.0.1)"), lambda: True, wait=0)
+    check('join: same Pulp, another build: no warning', lambda: (logged(pos, A, 'runs Pulp'), logged(pos, B, 'runs Pulp')), lambda: (False, False), wait=0)
+    check('join: B\'s plugin windows as they were', lambda: len(vis(B)), lambda: b_before, wait=0)
+    pos = os.path.getsize(LOG)
+    r.send({'t': 'op', 'op': {'kind': 'hello', 'ver': '26.12.01', 'build': 'x', 'ask': 0, 'fl': '26.2.1.5875', 'lead': 0}})
+    r.pump(2); r.close()
+    check('join: another Pulp version is still warned about', lambda: (logged(pos, A, 'runs Pulp 26.12.01', 3), logged(pos, B, 'runs Pulp 26.12.01', 3)), lambda: (True, True), wait=0)
+    pos = os.path.getsize(LOG)
+    engine_cmd(B, 4); time.sleep(2); engine_cmd(B, 3, URL + '\n\nB')   # B joins again: it loads the project
+    check('join: B rejoins and loads the project', lambda: logged(pos, B, 'PROJECT settled', 60), lambda: True, wait=0)
+    time.sleep(2)
+    check('join: A\'s open plugin window doesn\'t open on B', lambda: len(vis(B)), lambda: 0, wait=0)
+    a.call(show, o, 0)
+
 # What someone else changed glows: B's log says what (the picture itself was checked on screen).
 def t_glow():
     p = next(q for q in range(100, 999) if not notes(a, q) and not notes(b, q))
