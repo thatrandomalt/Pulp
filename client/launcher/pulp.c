@@ -622,14 +622,13 @@ static int main_save_name(HWND dlg) {
     }
     pulpcfg_set(L"name", name);
     SetDlgItemTextW(dlg, IDC_M_NAME, name);
-    main_save_song(dlg);
     return 1;
 }
 static int main_launch(HWND dlg, const wchar_t *url, const wchar_t *pw) {
     wchar_t dir[MAX_PATH * 2], why[256], ver[64];
     HANDLE p;
     pulpcfg_get(L"fl_dir", dir, MAX_PATH * 2);
-    if (!check_fl_dir(dir, why, 256, ver, 64)) { fail_box(dlg, L"%s\n\nPick your FL Studio folder with \"FL folder...\".", why); return 0; }
+    if (!check_fl_dir(dir, why, 256, ver, 64)) { fail_box(dlg, L"%s\n\nPick your FL Studio folder: Settings..., \"FL folder...\".", why); return 0; }
     if (!(p = launch(dir, url, pw, dlg))) return 0;
     fl_track(dlg, p);
     g_engine = NULL;
@@ -844,7 +843,7 @@ static DWORD WINAPI hang_watch(LPVOID p) {
             swprintf_s(zip, MAX_PATH * 2, L"%s\\FL hang %04d-%02d-%02d %02d%02d%02d.zip", dir, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
             if (n && pulp_zip(zip, n, src, names) > 0) {
                 wchar_t *msg = (wchar_t *)malloc(sizeof(wchar_t) * (MAX_PATH * 2 + 200));
-                swprintf_s(msg, MAX_PATH * 2 + 200, L"FL has not responded for %d s. Saved a hang report: %s (\"Crash reports\" opens the folder)", hungFor, zip);
+                swprintf_s(msg, MAX_PATH * 2 + 200, L"FL has not responded for %d s. Saved a hang report: %s (Settings..., \"Crash reports\" opens the folder)", hungFor, zip);
                 PostMessageW(dlg, WM_HOST_LOG, 0, (LPARAM)msg);      // the log, as the host's lines are
             }
             DeleteFileW(log);                         // (the dump: crash_collect)
@@ -898,7 +897,7 @@ static void crash_collect(HWND dlg, HANDLE proc) {
                    t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
         n = pulp_zip(zip, L.n, (const wchar_t *const *)L.src, (const wchar_t *const *)L.name);
         DeleteFileW(log);
-        if (n > 0) swprintf_s(msg, MAX_PATH * 3, L"%s (exit code 0x%08lX). Report: %s  (\"Crash reports\" opens the folder: send it to whoever helps you with Pulp)",
+        if (n > 0) swprintf_s(msg, MAX_PATH * 3, L"%s (exit code 0x%08lX). Report: %s  (Settings..., \"Crash reports\" opens the folder: send it to whoever helps you with Pulp)",
                               closedHung ? L"FL stopped responding and was closed" : L"FL crashed", code, zip);
         else swprintf_s(msg, MAX_PATH * 3, L"%s (exit code 0x%08lX). The report could not be written.", closedHung ? L"FL stopped responding and was closed" : L"FL crashed", code);
         main_log(dlg, msg);
@@ -1030,15 +1029,38 @@ static Person *people_sel(HWND dlg) {
     int s = (int)SendDlgItemMessageW(dlg, IDC_PL_LIST, LB_GETCURSEL, 0, 0);
     return s >= 0 && s < g_plN ? &g_pl[s] : NULL;
 }
-static void people_buttons(HWND dlg) {
-    Person *p = people_sel(dlg);
-    int can = people_can_act(), me = p && g_engMe[0] && !strcmp(p->id, g_engMe) && !host_running();
-    EnableWindow(GetDlgItem(dlg, IDC_PL_HOST), can && p && !p->banned && !p->leader);
-    EnableWindow(GetDlgItem(dlg, IDC_PL_SYNC), can && p && !p->banned && !p->leader);
-    EnableWindow(GetDlgItem(dlg, IDC_PL_KICK), can && p && !me);
-    EnableWindow(GetDlgItem(dlg, IDC_PL_BANIP), can && p && !me && !p->banned);
-    SetDlgItemTextW(dlg, IDC_PL_SYNC, p && p->sync ? L"Back to normal" : L"Sync-only");
-    SetDlgItemTextW(dlg, IDC_PL_KICK, p && p->banned ? L"Let back in" : L"Remove...");
+static void people_act(HWND dlg, int ctl);
+// Right-click on someone (or the menu key): make leader / sync-only / remove / ban IP, for whoever may use them.
+static void people_menu(HWND dlg, LPARAM lp) {
+    HWND list = GetDlgItem(dlg, IDC_PL_LIST);
+    POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+    Person *p;
+    HMENU m;
+    int me, cmd;
+    if (lp == -1) {                                   // the keyboard: at the selected row
+        RECT r;
+        LRESULT s = SendMessageW(list, LB_GETCURSEL, 0, 0);
+        if (s < 0 || !SendMessageW(list, LB_GETITEMRECT, (WPARAM)s, (LPARAM)&r)) return;
+        pt.x = r.left + 8; pt.y = r.bottom; ClientToScreen(list, &pt);
+    } else {
+        POINT c = pt;
+        LRESULT hit;
+        ScreenToClient(list, &c);
+        hit = SendMessageW(list, LB_ITEMFROMPOINT, 0, MAKELPARAM(c.x, c.y));
+        if (HIWORD(hit)) return;                      // (below the last row)
+        SendMessageW(list, LB_SETCURSEL, LOWORD(hit), 0);
+    }
+    if (!(p = people_sel(dlg)) || !people_can_act()) return;
+    me = g_engMe[0] && !strcmp(p->id, g_engMe) && !host_running();
+    m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING | (!p->banned && !p->leader ? 0 : MF_GRAYED), IDC_PL_HOST, L"Make leader...");
+    AppendMenuW(m, MF_STRING | (!p->banned && !p->leader ? 0 : MF_GRAYED), IDC_PL_SYNC, p->sync ? L"Back to normal (not sync-only)" : L"Sync-only");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (!me ? 0 : MF_GRAYED), IDC_PL_KICK, p->banned ? L"Let back in" : L"Remove...");
+    AppendMenuW(m, MF_STRING | (!me && !p->banned ? 0 : MF_GRAYED), IDC_PL_BANIP, L"Ban IP...");
+    cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, dlg, NULL);
+    DestroyMenu(m);
+    if (cmd) people_act(dlg, cmd);
 }
 static void main_people(HWND dlg) {
     HWND list = GetDlgItem(dlg, IDC_PL_LIST);
@@ -1071,10 +1093,9 @@ static void main_people(HWND dlg) {
     SendMessageW(list, LB_SETCURSEL, at, 0);
     SendMessageW(list, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(list, NULL, TRUE);
-    SetDlgItemTextW(dlg, IDC_PL_INFO, host_running() ? (g_plN ? L"You host: these work on everyone." : L"Nobody connected yet.")
-                                      : people_can_act() ? L"You lead the session, and the host lets you use these."
-                                      : g_plN ? L"Only the PC hosting the session can use these." : L"");
-    people_buttons(dlg);
+    SetDlgItemTextW(dlg, IDC_PL_INFO, !g_plN ? (host_running() ? L"Nobody connected yet." : L"")
+                                      : people_can_act() ? L"Right-click someone to make them leader, sync-only, or remove them."
+                                      : L"Only the PC hosting the session can change who's in it.");
 }
 static void people_act(HWND dlg, int ctl) {
     Person *p = people_sel(dlg);
@@ -1112,10 +1133,10 @@ static void people_act(HWND dlg, int ctl) {
 }
 // "Let the session leader use the people controls too": only when this PC hosts without joining (otherwise this
 // window has them, and the leader is someone else's FL... or ours).
-static void leader_ctl_apply(HWND dlg) {
+static int ini_is(const wchar_t *k, const wchar_t *v) { wchar_t t[16]; pulpcfg_get(k, t, 16); return wcscmp(t, v) == 0; }
+static void leader_ctl_apply(HWND dlg) {           // (dlg: the main window, whose "Also open FL" decides)
     int also = IsDlgButtonChecked(dlg, IDC_H_ALSOFL) == BST_CHECKED;
-    EnableWindow(GetDlgItem(dlg, IDC_H_LEADERCTL), !also);
-    host_leader_controls(!also && IsDlgButtonChecked(dlg, IDC_H_LEADERCTL) == BST_CHECKED);
+    host_leader_controls(!also && ini_is(L"host_leaderctl", L"1"));
 }
 static int private_ip(const wchar_t *ip) {        // where friends outside couldn't reach (or carrier-grade NAT)
     int a = 0, b = 0;
@@ -1137,24 +1158,25 @@ static void main_host_status(HWND dlg, const wchar_t *extra) {
 }
 // "Max people": people per session on the built-in host (2..64, default 8; pulp.ini host_max_people). Applies at once,
 // also while hosting (to whoever joins next).
-static void max_people_apply(HWND dlg) {
+static void max_people_apply(HWND dlg) {           // (dlg: Host options; NULL: as pulp.ini has it)
     wchar_t v[16];
     int n;
-    GetDlgItemTextW(dlg, IDC_H_MAXPEOPLE, v, 16);
+    if (dlg) GetDlgItemTextW(dlg, IDC_H_MAXPEOPLE, v, 16);
+    else { pulpcfg_get(L"host_max_people", v, 16); if (!v[0]) wcscpy_s(v, 16, L"8"); }
     n = _wtoi(v);
     if (n < 2 || n > 64) {
         n = n < 2 ? (v[0] ? 2 : 8) : 64;
         swprintf_s(v, 16, L"%d", n);
-        SetDlgItemTextW(dlg, IDC_H_MAXPEOPLE, v);
+        if (dlg) SetDlgItemTextW(dlg, IDC_H_MAXPEOPLE, v);
     }
     swprintf_s(v, 16, L"%d", n);
     pulpcfg_set(L"host_max_people", n == 8 ? NULL : v);
     host_set_max_people(n);
 }
 static void main_host_controls(HWND dlg, int on) {
-    static const int ids[] = { IDC_H_PORT, IDC_H_PW, IDC_H_UPNP, IDC_H_ALSOFL, IDC_H_MERGE };
+    static const int ids[] = { IDC_H_PORT, IDC_H_PW, IDC_H_ALSOFL };
     int i;
-    for (i = 0; i < 5; i++) EnableWindow(GetDlgItem(dlg, ids[i]), !on);
+    for (i = 0; i < 3; i++) EnableWindow(GetDlgItem(dlg, ids[i]), !on);
     SetDlgItemTextW(dlg, IDC_H_START, on ? L"Stop hosting" : L"Start hosting");
     if (!on) { SetDlgItemTextW(dlg, IDC_H_STATUS, L"Not hosting."); SetDlgItemTextW(dlg, IDC_H_SHARE, L""); }
     main_people(dlg);
@@ -1281,9 +1303,8 @@ static void main_host_start(HWND dlg) {
     if (!pw[0] && MessageBoxW(dlg, L"Host without a password? Anyone who has the address could join.", L"Pulp",
                               MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
     wide_to_utf8(pw, pwu, sizeof(pwu));
-    max_people_apply(dlg);
-    host_set_notes_merge(IsDlgButtonChecked(dlg, IDC_H_MERGE) == BST_CHECKED);
-    pulpcfg_set(L"host_merge", IsDlgButtonChecked(dlg, IDC_H_MERGE) == BST_CHECKED ? L"1" : NULL);
+    max_people_apply(NULL);
+    host_set_notes_merge(ini_is(L"host_merge", L"1"));
     if (!host_start(port, pwu, dlg, err, sizeof(err))) {
         wchar_t w[200];
         MultiByteToWideChar(CP_UTF8, 0, err, -1, w, 200);
@@ -1296,14 +1317,13 @@ static void main_host_start(HWND dlg) {
     swprintf_s(portS, 16, L"%d", port);
     pulpcfg_set(L"host_port", portS);
     secret_set_w(L"host_pw", pw);
-    pulpcfg_set(L"host_upnp", IsDlgButtonChecked(dlg, IDC_H_UPNP) ? L"1" : L"0");
     pulpcfg_set(L"host_alsofl", IsDlgButtonChecked(dlg, IDC_H_ALSOFL) ? L"1" : L"0");
     leader_ctl_apply(dlg);
     host_lan_ip(g_lan, 64);
     main_host_controls(dlg, 1);
     swprintf_s(share, 128, L"ws://%s:%d", g_lan[0] ? g_lan : L"localhost", port);
     SetDlgItemTextW(dlg, IDC_H_SHARE, share);
-    if (IsDlgButtonChecked(dlg, IDC_H_UPNP)) {
+    if (!ini_is(L"host_upnp", L"0")) {                // (Host options; on unless turned off)
         main_host_status(dlg, L"Asking your router to open the port...");
         CloseHandle(CreateThread(NULL, 0, upnp_thread, dlg, 0, NULL));
     } else main_host_status(dlg, L"For people outside your network: forward this TCP port to this PC in your router.");
@@ -1586,6 +1606,240 @@ static DWORD WINAPI update_thread(LPVOID dlg) {           // a newer Pulp? -> WM
     return 0;
 }
 
+// ---------------- Sync options (IDD_SYNC) ----------------
+// What else syncs: pulp.ini sync_mv / sync_solo / sync_view are the session's while this FL leads (the leader's go to
+// everyone), sync_skip_* turn one off on this FL. The engine says who leads and the session's choices (GUI_SYNC
+// "<we lead>\t<mv>\t<solo>\t<view>") and keeps the mixer tracks / channels kept on this FL (GUI_ITEMS lists them,
+// "m|c\t<i>\t<kept>\t<name>" lines; GUI_KEEP "m|c\t<i>\t<0/1>" ticks one).
+static int g_syncLead = -1, g_syncSess[3];     // -1: no word from the engine yet
+static HWND g_syncDlg, g_syncOwner;
+static const wchar_t *const SY_INI[3] = { L"sync_mv", L"sync_solo", L"sync_view" };
+static const wchar_t *const SY_SKIP[3] = { L"sync_skip_mv", L"sync_skip_solo", L"sync_skip_view" };
+static const int SY_SESS[3] = { IDC_SY_MV, IDC_SY_SOLO, IDC_SY_VIEW }, SY_ME[3] = { IDC_SY_MV_ME, IDC_SY_SOLO_ME, IDC_SY_VIEW_ME };
+static int ini_on(const wchar_t *k) { wchar_t v[8]; pulpcfg_get(k, v, 8); return v[0] == L'1'; }
+static void sync_show(HWND dlg) {
+    int k, own = g_netState != NET_ON || g_syncLead != 0;    // ours: we lead, or no session
+    for (k = 0; k < 3; k++) {
+        CheckDlgButton(dlg, SY_SESS[k], (own ? ini_on(SY_INI[k]) : g_syncSess[k]) ? BST_CHECKED : BST_UNCHECKED);
+        EnableWindow(GetDlgItem(dlg, SY_SESS[k]), own);
+        CheckDlgButton(dlg, SY_ME[k], ini_on(SY_SKIP[k]) ? BST_UNCHECKED : BST_CHECKED);
+    }
+    SetDlgItemTextW(dlg, IDC_SY_INFO,
+        g_netState != NET_ON ? L"Not in a session. The Session column is what everyone gets when you lead one; untick "
+                               L"\"On my FL\" to keep one to yourself."
+        : own ? L"You lead this session: the Session column is what everyone gets. Untick \"On my FL\" to keep one to yourself."
+              : L"The session leader sets the Session column. Untick \"On my FL\" to keep one to yourself.");
+}
+static void sync_items(HWND dlg, const wchar_t *t) {
+    HWND lm = GetDlgItem(dlg, IDC_SY_MIX), lc = GetDlgItem(dlg, IDC_SY_CH);
+    LRESULT tm = SendMessageW(lm, LB_GETTOPINDEX, 0, 0), tc = SendMessageW(lc, LB_GETTOPINDEX, 0, 0);
+    SendMessageW(lm, WM_SETREDRAW, FALSE, 0); SendMessageW(lc, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(lm, LB_RESETCONTENT, 0, 0); SendMessageW(lc, LB_RESETCONTENT, 0, 0);
+    while (*t) {
+        const wchar_t *e = wcschr(t, L'\n'), *name = t;
+        wchar_t line[200];
+        int i = -1, kept = 0, tabs = 0;
+        LRESULT at;
+        HWND l = t[0] == L'm' ? lm : t[0] == L'c' ? lc : NULL;
+        while (*name && *name != L'\n' && tabs < 3) if (*name++ == L'\t') tabs++;
+        if (l && tabs == 3 && swscanf_s(t + 1, L"\t%d\t%d", &i, &kept) == 2) {
+            swprintf_s(line, 200, L"%s  %.*s", kept ? L"\x2611" : L"\x2610", (int)((e ? e : name + wcslen(name)) - name), name);
+            at = SendMessageW(l, LB_ADDSTRING, 0, (LPARAM)line);
+            if (at >= 0) SendMessageW(l, LB_SETITEMDATA, (WPARAM)at, (LPARAM)i);
+        }
+        if (!e) break;
+        t = e + 1;
+    }
+    SendMessageW(lm, LB_SETTOPINDEX, (WPARAM)tm, 0); SendMessageW(lc, LB_SETTOPINDEX, (WPARAM)tc, 0);
+    SendMessageW(lm, WM_SETREDRAW, TRUE, 0); SendMessageW(lc, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(lm, NULL, TRUE); InvalidateRect(lc, NULL, TRUE);
+}
+static INT_PTR CALLBACK sync_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_DRAWITEM && ((const DRAWITEMSTRUCT *)lp)->CtlType == ODT_BUTTON) { theme_button((const DRAWITEMSTRUCT *)lp); return TRUE; }
+    if (m == WM_DRAWITEM && ((const DRAWITEMSTRUCT *)lp)->CtlType == ODT_LISTBOX) { theme_listitem((const DRAWITEMSTRUCT *)lp); return TRUE; }
+    if (m == WM_MEASUREITEM && ((MEASUREITEMSTRUCT *)lp)->CtlType == ODT_LISTBOX) { list_measure(dlg, (MEASUREITEMSTRUCT *)lp); return TRUE; }
+    if (m >= WM_CTLCOLORMSGBOX && m <= WM_CTLCOLORSTATIC) return theme_color(dlg, m, (HDC)wp, (HWND)lp);
+    if (m == WM_NOTIFY) {
+        LRESULT r = theme_check((const NMCUSTOMDRAW *)lp);
+        if (r == -1) return FALSE;
+        SetWindowLongPtrW(dlg, DWLP_MSGRESULT, r);
+        return TRUE;
+    }
+    if (m == WM_INITDIALOG) {
+        theme_init(dlg);
+        g_syncDlg = dlg; g_syncOwner = (HWND)lp;
+        sync_show(dlg);
+        SetDlgItemInt(dlg, IDC_SY_LOCK, pulpcfg_lock_s(), FALSE);
+        SendDlgItemMessageW(dlg, IDC_SY_LOCK, EM_LIMITTEXT, 2, 0);
+        if (!fl_running() || !engine_send(g_syncOwner, GUI_ITEMS, NULL))
+            SendDlgItemMessageW(dlg, IDC_SY_MIX, LB_ADDSTRING, 0, (LPARAM)L"(FL isn't running)");
+        return TRUE;
+    }
+    if (m == WM_COMMAND) {
+        int id = LOWORD(wp), k;
+        for (k = 0; k < 3; k++)
+            if (id == SY_SESS[k] || id == SY_ME[k]) {
+                int on = IsDlgButtonChecked(dlg, id) == BST_CHECKED;
+                if (id == SY_SESS[k]) pulpcfg_set(SY_INI[k], on ? L"1" : NULL);
+                else pulpcfg_set(SY_SKIP[k], on ? NULL : L"1");
+                engine_send(g_syncOwner, GUI_SETTINGS, NULL);
+                return TRUE;
+            }
+        if ((id == IDC_SY_MIX || id == IDC_SY_CH) && HIWORD(wp) == LBN_SELCHANGE) {   // a click ticks / unticks it
+            HWND l = (HWND)lp;
+            LRESULT sel = SendMessageW(l, LB_GETCURSEL, 0, 0);
+            wchar_t s[400];
+            char cmd[48];
+            if (sel >= 0 && SendMessageW(l, LB_GETTEXTLEN, (WPARAM)sel, 0) < 400 && SendMessageW(l, LB_GETTEXT, (WPARAM)sel, (LPARAM)s) > 0
+                && (s[0] == 0x2611 || s[0] == 0x2610)) {
+                sprintf_s(cmd, sizeof(cmd), "%c\t%d\t%d", id == IDC_SY_MIX ? 'm' : 'c', (int)SendMessageW(l, LB_GETITEMDATA, (WPARAM)sel, 0), s[0] == 0x2610);
+                engine_send(g_syncOwner, GUI_KEEP, cmd);        // (the engine sends the lists again)
+            }
+            SendMessageW(l, LB_SETCURSEL, (WPARAM)-1, 0);         // (so the same one can be clicked again)
+            return TRUE;
+        }
+        if (id == IDC_SY_REFRESH) { engine_send(g_syncOwner, GUI_ITEMS, NULL); return TRUE; }
+        if (id == IDC_SY_LOCK) {                                  // each valid value is saved and FL told
+            if (HIWORD(wp) == EN_CHANGE) {
+                UINT s = GetDlgItemInt(dlg, IDC_SY_LOCK, NULL, FALSE);
+                wchar_t v[16];
+                if (s < 1 || s > PULP_LOCK_S_MAX || (int)s == pulpcfg_lock_s()) return TRUE;
+                swprintf_s(v, 16, L"%u", s);
+                pulpcfg_set(L"plugin_lock_s", v);
+                engine_send(g_syncOwner, GUI_SETTINGS, NULL);
+            } else if (HIWORD(wp) == EN_KILLFOCUS) SetDlgItemInt(dlg, IDC_SY_LOCK, pulpcfg_lock_s(), FALSE);
+            return TRUE;
+        }
+        if (id == IDOK || id == IDCANCEL) { g_syncDlg = NULL; EndDialog(dlg, id); return TRUE; }
+    }
+    return FALSE;
+}
+
+// ---------------- Host options (IDD_HOSTOPTS): pulp.ini host_upnp / host_max_people / host_leaderctl / host_merge ----------------
+// (owner: the main window; hosting reads them when it starts, max people and leader controls apply at once)
+static INT_PTR CALLBACK hostopts_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
+    static HWND owner;
+    if (m == WM_DRAWITEM && ((const DRAWITEMSTRUCT *)lp)->CtlType == ODT_BUTTON) { theme_button((const DRAWITEMSTRUCT *)lp); return TRUE; }
+    if (m >= WM_CTLCOLORMSGBOX && m <= WM_CTLCOLORSTATIC) return theme_color(dlg, m, (HDC)wp, (HWND)lp);
+    if (m == WM_NOTIFY) {
+        LRESULT r = theme_check((const NMCUSTOMDRAW *)lp);
+        if (r == -1) return FALSE;
+        SetWindowLongPtrW(dlg, DWLP_MSGRESULT, r);
+        return TRUE;
+    }
+    if (m == WM_INITDIALOG) {
+        wchar_t v[16];
+        int on = host_running();
+        owner = (HWND)lp;
+        theme_init(dlg);
+        CheckDlgButton(dlg, IDC_H_UPNP, ini_is(L"host_upnp", L"0") ? BST_UNCHECKED : BST_CHECKED);
+        pulpcfg_get(L"host_max_people", v, 16); SetDlgItemTextW(dlg, IDC_H_MAXPEOPLE, v[0] ? v : L"8");
+        SendDlgItemMessageW(dlg, IDC_H_MAXPEOPLE, EM_LIMITTEXT, 2, 0);
+        CheckDlgButton(dlg, IDC_H_LEADERCTL, ini_is(L"host_leaderctl", L"1") ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(dlg, IDC_H_MERGE, ini_is(L"host_merge", L"1") ? BST_CHECKED : BST_UNCHECKED);
+        EnableWindow(GetDlgItem(dlg, IDC_H_UPNP), !on);
+        EnableWindow(GetDlgItem(dlg, IDC_H_MERGE), !on);
+        EnableWindow(GetDlgItem(dlg, IDC_H_LEADERCTL), IsDlgButtonChecked(owner, IDC_H_ALSOFL) != BST_CHECKED);
+        SetDlgItemTextW(dlg, IDC_HO_INFO, on ? L"UPnP and note merging change the next time you host." : L"");
+        return TRUE;
+    }
+    if (m != WM_COMMAND) return FALSE;
+    switch (LOWORD(wp)) {
+    case IDC_H_UPNP: pulpcfg_set(L"host_upnp", IsDlgButtonChecked(dlg, IDC_H_UPNP) == BST_CHECKED ? L"1" : L"0"); return TRUE;
+    case IDC_H_MERGE: pulpcfg_set(L"host_merge", IsDlgButtonChecked(dlg, IDC_H_MERGE) == BST_CHECKED ? L"1" : NULL); return TRUE;
+    case IDC_H_LEADERCTL:
+        pulpcfg_set(L"host_leaderctl", IsDlgButtonChecked(dlg, IDC_H_LEADERCTL) == BST_CHECKED ? L"1" : NULL);
+        leader_ctl_apply(owner);
+        return TRUE;
+    case IDC_H_MAXPEOPLE: if (HIWORD(wp) == EN_KILLFOCUS) max_people_apply(dlg); return TRUE;
+    case IDOK: case IDCANCEL: max_people_apply(dlg); EndDialog(dlg, IDOK); return TRUE;
+    }
+    return FALSE;
+}
+
+// ---------------- Settings (IDD_SETTINGS): what the main window doesn't need every day ----------------
+// (owner: the main window, which shows the log lines and talks to the engine)
+static INT_PTR CALLBACK settings_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
+    static HWND owner;
+    if (m == WM_DRAWITEM && ((const DRAWITEMSTRUCT *)lp)->CtlType == ODT_BUTTON) { theme_button((const DRAWITEMSTRUCT *)lp); return TRUE; }
+    if (m >= WM_CTLCOLORMSGBOX && m <= WM_CTLCOLORSTATIC) return theme_color(dlg, m, (HDC)wp, (HWND)lp);
+    if (m == WM_NOTIFY) {
+        LRESULT r = theme_check((const NMCUSTOMDRAW *)lp);
+        if (r == -1) return FALSE;
+        SetWindowLongPtrW(dlg, DWLP_MSGRESULT, r);
+        return TRUE;
+    }
+    if (m == WM_INITDIALOG) {
+        int on, bm = pulpcfg_backup_min(&on);
+        owner = (HWND)lp;
+        theme_init(dlg);
+        CheckDlgButton(dlg, IDC_M_AUTOATTACH, pulpcfg_auto_attach() ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(dlg, IDC_S_CURSORS, pulpcfg_show_cursors() ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(dlg, IDC_M_BACKUP, on ? BST_CHECKED : BST_UNCHECKED);
+        SetDlgItemInt(dlg, IDC_M_BACKUPMIN, bm, FALSE);
+        SendDlgItemMessageW(dlg, IDC_M_BACKUPMIN, EM_LIMITTEXT, 3, 0);
+        CheckDlgButton(dlg, IDC_S_DETAIL, pulpcfg_log_detailed() ? BST_CHECKED : BST_UNCHECKED);
+        {
+            wchar_t v[128];
+            pulpcfg_get(L"song_name", v, 128); SetDlgItemTextW(dlg, IDC_M_SONG, v);
+            SendDlgItemMessageW(dlg, IDC_M_SONG, EM_LIMITTEXT, 80, 0);
+        }
+        return TRUE;
+    }
+    if (m != WM_COMMAND) return FALSE;
+    switch (LOWORD(wp)) {
+    case IDC_M_AUTOATTACH: {
+        int on = IsDlgButtonChecked(dlg, IDC_M_AUTOATTACH) == BST_CHECKED;
+        pulpcfg_set(L"auto_attach", on ? NULL : L"0");
+        if (on && !fl_running()) { adopt_running_fl(owner); session_buttons(owner); }
+        main_log(owner, on ? L"Attach to FL automatically: Pulp uses the FL that's running (or starts one)."
+                           : L"Attach to FL automatically off: Join asks which FL Studio to use.");
+        return TRUE; }
+    case IDC_M_CHANGEFL:
+        if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SETUP), dlg, setup_proc, 0) == IDOK) {
+            wchar_t v[128];
+            pulpcfg_get(L"name", v, 128); SetDlgItemTextW(owner, IDC_M_NAME, v);
+            main_flinfo(owner);
+        }
+        return TRUE;
+    case IDC_S_CURSORS:                  // the others' mouse arrows in this FL
+        pulpcfg_set(L"show_cursors", IsDlgButtonChecked(dlg, IDC_S_CURSORS) == BST_CHECKED ? NULL : L"0");
+        engine_send(owner, GUI_SETTINGS, NULL);
+        return TRUE;
+    case IDC_M_BACKUP:
+        pulpcfg_set(L"backup_on", IsDlgButtonChecked(dlg, IDC_M_BACKUP) ? L"1" : L"0");
+        engine_send(owner, GUI_SETTINGS, NULL);
+        return TRUE;
+    case IDC_M_BACKUPMIN: {              // valid values saved as typed; leaving the box shows the saved one
+        int on;
+        UINT v = GetDlgItemInt(dlg, IDC_M_BACKUPMIN, NULL, FALSE);
+        if (HIWORD(wp) == EN_CHANGE && v >= 1 && v <= 240 && (int)v != pulpcfg_backup_min(&on)) {
+            wchar_t t[16];
+            swprintf_s(t, 16, L"%u", v);
+            pulpcfg_set(L"backup_min", t);
+            engine_send(owner, GUI_SETTINGS, NULL);
+        } else if (HIWORD(wp) == EN_KILLFOCUS) SetDlgItemInt(dlg, IDC_M_BACKUPMIN, pulpcfg_backup_min(&on), FALSE);
+        return TRUE; }
+    case IDC_M_PROJDIR: pick_projects_dir(owner); return TRUE;
+    case IDC_M_SHARED: { wchar_t d[MAX_PATH * 2]; pulpcfg_shared_dir(d, MAX_PATH * 2); open_folder(d); return TRUE; }
+    case IDC_S_DETAIL: {
+        int on = IsDlgButtonChecked(dlg, IDC_S_DETAIL) == BST_CHECKED;
+        pulpcfg_set(L"log_detailed", on ? L"1" : NULL);
+        engine_send(owner, GUI_SETTINGS, NULL);
+        main_log(owner, on ? L"Detailed log on: every change sent and received goes into Pulp's log file, and this window "
+                             L"shows nearly everything. \"Export log...\" saves it all to send."
+                           : L"Detailed log off.");
+        return TRUE; }
+    case IDC_M_CRASHES: { wchar_t d[MAX_PATH * 2]; crash_dir(d, MAX_PATH * 2); open_folder(d); return TRUE; }
+    case IDC_M_CLEARCACHE: clear_cache(owner); return TRUE;
+    case IDC_M_SONG:                     // typed in while FL runs: an untitled project gets it now
+        if (HIWORD(wp) == EN_KILLFOCUS) { main_save_song(dlg); engine_send(owner, GUI_SETTINGS, NULL); }
+        return TRUE;
+    case IDOK: case IDCANCEL: main_save_song(dlg); engine_send(owner, GUI_SETTINGS, NULL); EndDialog(dlg, IDOK); return TRUE;
+    }
+    return FALSE;
+}
+
 static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_DRAWITEM:
@@ -1597,6 +1851,9 @@ static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
         break;
     case WM_CTLCOLORDLG: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: case WM_CTLCOLORBTN:
         return theme_color(dlg, m, (HDC)wp, (HWND)lp);
+    case WM_CONTEXTMENU:                 // the people list's host controls
+        if ((HWND)wp == GetDlgItem(dlg, IDC_PL_LIST)) { people_menu(dlg, lp); return TRUE; }
+        break;
     case WM_NOTIFY: {
         LRESULT r = theme_check((const NMCUSTOMDRAW *)lp);
         if (r == -1) break;
@@ -1640,8 +1897,6 @@ static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
         SetWindowTextW(dlg, L"Pulp v." PULP_VERSION_W);
         pulpcfg_get(L"name", v, 512); SetDlgItemTextW(dlg, IDC_M_NAME, v);
         SendDlgItemMessageW(dlg, IDC_M_NAME, EM_LIMITTEXT, 64, 0);
-        pulpcfg_get(L"song_name", v, 512); SetDlgItemTextW(dlg, IDC_M_SONG, v);
-        SendDlgItemMessageW(dlg, IDC_M_SONG, EM_LIMITTEXT, 80, 0);
         // (no cue banner: Windows draws it in a fixed grey that is too faint on the dark theme; the label says it)
         main_flinfo(dlg);
         pulpcfg_get(L"server_url", v, 512); SetDlgItemTextW(dlg, IDC_J_URL, v);
@@ -1649,32 +1904,16 @@ static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
         CheckDlgButton(dlg, IDC_J_REMEMBER, v[0] ? BST_CHECKED : BST_UNCHECKED);
         SecureZeroMemory(v, sizeof(v));
         pulpcfg_get(L"host_port", v, 512); SetDlgItemTextW(dlg, IDC_H_PORT, v[0] ? v : L"8080");
-        pulpcfg_get(L"host_max_people", v, 512); SetDlgItemTextW(dlg, IDC_H_MAXPEOPLE, v[0] ? v : L"8");
-        SendDlgItemMessageW(dlg, IDC_H_MAXPEOPLE, EM_LIMITTEXT, 2, 0);
-        max_people_apply(dlg);
+        max_people_apply(NULL);
         secret_get_w(L"host_pw", v, 512); SetDlgItemTextW(dlg, IDC_H_PW, v);
         SecureZeroMemory(v, sizeof(v));
-        pulpcfg_get(L"host_upnp", v, 512); CheckDlgButton(dlg, IDC_H_UPNP, wcscmp(v, L"0") ? BST_CHECKED : BST_UNCHECKED);
         pulpcfg_get(L"host_alsofl", v, 512); CheckDlgButton(dlg, IDC_H_ALSOFL, wcscmp(v, L"1") == 0 ? BST_CHECKED : BST_UNCHECKED);
-        pulpcfg_get(L"host_leaderctl", v, 512); CheckDlgButton(dlg, IDC_H_LEADERCTL, wcscmp(v, L"1") == 0 ? BST_CHECKED : BST_UNCHECKED);
         leader_ctl_apply(dlg);
-        pulpcfg_get(L"host_merge", v, 512); CheckDlgButton(dlg, IDC_H_MERGE, wcscmp(v, L"1") == 0 ? BST_CHECKED : BST_UNCHECKED);
         main_host_controls(dlg, 0);
-        SetDlgItemInt(dlg, IDC_S_LOCK, pulpcfg_lock_s(), FALSE);
-        SendDlgItemMessageW(dlg, IDC_S_LOCK, EM_LIMITTEXT, 2, 0);
         SendDlgItemMessageW(dlg, IDC_S_LOG, EM_SETLIMITTEXT, 0, 0);
-        CheckDlgButton(dlg, IDC_S_DETAIL, pulpcfg_log_detailed() ? BST_CHECKED : BST_UNCHECKED);
-        CheckDlgButton(dlg, IDC_S_CURSORS, pulpcfg_show_cursors() ? BST_CHECKED : BST_UNCHECKED);
-        {
-            int on, m = pulpcfg_backup_min(&on);
-            CheckDlgButton(dlg, IDC_M_BACKUP, on ? BST_CHECKED : BST_UNCHECKED);
-            SetDlgItemInt(dlg, IDC_M_BACKUPMIN, m, FALSE);
-            SendDlgItemMessageW(dlg, IDC_M_BACKUPMIN, EM_LIMITTEXT, 3, 0);
-        }
         SetDlgItemTextW(dlg, IDC_S_STATUS, L"FL isn't running.");
-        CheckDlgButton(dlg, IDC_M_AUTOATTACH, pulpcfg_auto_attach() ? BST_CHECKED : BST_UNCHECKED);
         if (pulpcfg_auto_attach()) adopt_running_fl(dlg);
-        else main_log(dlg, L"Attach to FL automatically is off: Join asks which FL Studio to use.");
+        else main_log(dlg, L"Attach to FL automatically is off (Settings...): Join asks which FL Studio to use.");
         {   // Wine (Linux, macOS): said in the log, so an exported log shows it
             typedef const char *(CDECL *wine_ver_fn)(void);
             wine_ver_fn wv = (wine_ver_fn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version");
@@ -1719,6 +1958,13 @@ static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
         const COPYDATASTRUCT *cd = (const COPYDATASTRUCT *)lp;
         static wchar_t w[16384];
         if (wp) g_engine = (HWND)wp;
+        if (cd->dwData == GUI_ITEMS && cd->lpData && cd->cbData) {   // (can be long: hundreds of channels)
+            wchar_t *b = (wchar_t *)malloc(((size_t)cd->cbData + 1) * sizeof(wchar_t));
+            int n = b ? MultiByteToWideChar(CP_UTF8, 0, (const char *)cd->lpData, (int)cd->cbData, b, (int)cd->cbData) : 0;
+            if (b) { b[n > 0 ? n : 0] = 0; if (g_syncDlg) sync_items(g_syncDlg, b); free(b); }
+            SetWindowLongPtrW(dlg, DWLP_MSGRESULT, TRUE);
+            return TRUE;
+        }
         if (cd->lpData && cd->cbData) {
             int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)cd->lpData, (int)cd->cbData, w, 16383);
             w[n > 0 ? n : 0] = 0;
@@ -1728,6 +1974,11 @@ static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
                 SetDlgItemTextW(dlg, IDC_S_STATUS, tab ? tab + 1 : w);
                 session_buttons(dlg);
                 main_people(dlg);
+                if (g_netState != NET_ON) g_syncLead = -1;
+                if (g_syncDlg) sync_show(g_syncDlg);
+            } else if (cd->dwData == GUI_SYNC) {
+                if (swscanf_s(w, L"%d\t%d\t%d\t%d", &g_syncLead, &g_syncSess[0], &g_syncSess[1], &g_syncSess[2]) != 4) g_syncLead = -1;
+                if (g_syncDlg) sync_show(g_syncDlg);
             } else if (cd->dwData == GUI_PEOPLE) { people_from_engine(w); main_people(dlg); }
             else if (cd->dwData == GUI_LOG) main_log(dlg, w);
             else if (cd->dwData == GUI_ALERT) {    // shown after this message returns (FL's sender doesn't wait on it)
@@ -1811,62 +2062,9 @@ static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
             return TRUE;
         case IDC_H_COPY: main_copy(dlg); return TRUE;
         case IDC_H_ALSOFL: leader_ctl_apply(dlg); return TRUE;
-        case IDC_H_LEADERCTL:
-            pulpcfg_set(L"host_leaderctl", IsDlgButtonChecked(dlg, IDC_H_LEADERCTL) == BST_CHECKED ? L"1" : NULL);
-            leader_ctl_apply(dlg);
-            return TRUE;
-        case IDC_PL_LIST: if (HIWORD(wp) == LBN_SELCHANGE) people_buttons(dlg); return TRUE;
-        case IDC_PL_HOST: case IDC_PL_SYNC: case IDC_PL_KICK: case IDC_PL_BANIP: people_act(dlg, LOWORD(wp)); return TRUE;
-        case IDC_S_LOCK:                 // each valid value is saved and FL told; leaving the box shows the saved one
-            if (HIWORD(wp) == EN_CHANGE) {
-                UINT s = GetDlgItemInt(dlg, IDC_S_LOCK, NULL, FALSE);
-                wchar_t v[16];
-                if (s < 1 || s > PULP_LOCK_S_MAX || (int)s == pulpcfg_lock_s()) return TRUE;
-                swprintf_s(v, 16, L"%u", s);
-                pulpcfg_set(L"plugin_lock_s", v);
-                engine_send(dlg, GUI_SETTINGS, NULL);
-            } else if (HIWORD(wp) == EN_KILLFOCUS) SetDlgItemInt(dlg, IDC_S_LOCK, pulpcfg_lock_s(), FALSE);
-            return TRUE;
-        case IDC_M_BACKUP:
-            pulpcfg_set(L"backup_on", IsDlgButtonChecked(dlg, IDC_M_BACKUP) ? L"1" : L"0");
-            engine_send(dlg, GUI_SETTINGS, NULL);
-            return TRUE;
-        case IDC_H_MAXPEOPLE:
-            if (HIWORD(wp) == EN_KILLFOCUS) max_people_apply(dlg);
-            return TRUE;
-        case IDC_M_BACKUPMIN: {          // like the lock seconds: valid values saved as typed
-            int on;
-            UINT m = GetDlgItemInt(dlg, IDC_M_BACKUPMIN, NULL, FALSE);
-            if (HIWORD(wp) == EN_CHANGE && m >= 1 && m <= 240 && (int)m != pulpcfg_backup_min(&on)) {
-                wchar_t v[16];
-                swprintf_s(v, 16, L"%u", m);
-                pulpcfg_set(L"backup_min", v);
-                engine_send(dlg, GUI_SETTINGS, NULL);
-            } else if (HIWORD(wp) == EN_KILLFOCUS) SetDlgItemInt(dlg, IDC_M_BACKUPMIN, pulpcfg_backup_min(&on), FALSE);
-            return TRUE; }
-        case IDC_M_SONG:                 // typed in while FL runs: an untitled project gets it now
-            if (HIWORD(wp) == EN_KILLFOCUS) { main_save_song(dlg); engine_send(dlg, GUI_SETTINGS, NULL); }
-            return TRUE;
-        case IDC_S_CURSORS:              // the others' mouse arrows in this FL
-            pulpcfg_set(L"show_cursors", IsDlgButtonChecked(dlg, IDC_S_CURSORS) == BST_CHECKED ? NULL : L"0");
-            engine_send(dlg, GUI_SETTINGS, NULL);
-            return TRUE;
-        case IDC_S_DETAIL: {
-            int on = IsDlgButtonChecked(dlg, IDC_S_DETAIL) == BST_CHECKED;
-            pulpcfg_set(L"log_detailed", on ? L"1" : NULL);
-            engine_send(dlg, GUI_SETTINGS, NULL);
-            main_log(dlg, on ? L"Detailed log on: every change sent and received goes into Pulp's log file, and this window "
-                               L"shows nearly everything. \"Export log...\" saves it all to send."
-                             : L"Detailed log off.");
-            return TRUE; }
+        case IDC_H_OPTIONS: DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_HOSTOPTS), dlg, hostopts_proc, (LPARAM)dlg); return TRUE;
+        case IDC_S_SYNCOPTS: DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SYNC), dlg, sync_proc, (LPARAM)dlg); return TRUE;
         case IDC_S_EXPORT: export_log(dlg); return TRUE;
-        case IDC_M_AUTOATTACH: {
-            int on = IsDlgButtonChecked(dlg, IDC_M_AUTOATTACH) == BST_CHECKED;
-            pulpcfg_set(L"auto_attach", on ? NULL : L"0");
-            if (on && !fl_running()) { adopt_running_fl(dlg); session_buttons(dlg); }
-            main_log(dlg, on ? L"Attach to FL automatically: Pulp uses the FL that's running (or starts one)."
-                             : L"Attach to FL automatically off: Join asks which FL Studio to use.");
-            return TRUE; }
         case IDC_S_RESYNC:
             if (MessageBoxW(dlg, L"Load the session leader's project again, so this FL matches the host?\n\n"
                                  L"Changes you made that haven't reached the others yet may be lost.\n\n"
@@ -1876,17 +2074,7 @@ static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
                 engine_send(dlg, GUI_RESYNC, NULL);
             return TRUE;
         case IDC_M_PROJECTS: { wchar_t d[MAX_PATH * 2]; pulpcfg_projects_dir(d, MAX_PATH * 2); open_folder(d); return TRUE; }
-        case IDC_M_PROJDIR: pick_projects_dir(dlg); return TRUE;
-        case IDC_M_CLEARCACHE: clear_cache(dlg); return TRUE;
-        case IDC_M_CRASHES: { wchar_t d[MAX_PATH * 2]; crash_dir(d, MAX_PATH * 2); open_folder(d); return TRUE; }
-        case IDC_M_SHARED: { wchar_t d[MAX_PATH * 2]; pulpcfg_shared_dir(d, MAX_PATH * 2); open_folder(d); return TRUE; }
-        case IDC_M_CHANGEFL:
-            if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SETUP), dlg, setup_proc, 0) == IDOK) {
-                wchar_t v[128];
-                pulpcfg_get(L"name", v, 128); SetDlgItemTextW(dlg, IDC_M_NAME, v);
-                main_flinfo(dlg);
-            }
-            return TRUE;
+        case IDC_M_SETTINGS: DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), dlg, settings_proc, (LPARAM)dlg); return TRUE;
         case IDC_M_OPENFL:
             if (!main_save_name(dlg) || fl_running()) return TRUE;
             main_launch(dlg, NULL, NULL);

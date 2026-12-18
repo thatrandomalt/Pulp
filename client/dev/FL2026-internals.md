@@ -1095,6 +1095,24 @@ on two checks in a row, it loads the leader's project (`resync`), at most once p
   different (it normalizes some things on load). The member stops reloading for it until it matches
   again, and logs `DESYNC <part> still differ after loading the leader's project: a reload doesn't fix
   that`. Without the valve the clip case above reloaded every 2 minutes.
+- **Right after a project load:** the leader puts its fingerprint as it sends the project in the
+  `project.load` op (`dg`, `dgarr`); the member compares its own straight after the load, before its own
+  view and the held ops change anything (`load_digest_check`). A part that differs then, and differs the
+  same way at the next check with neither side's fingerprint changed, is FL's own doing (the valve, without
+  a reload). If a side changed meanwhile it counts as usual; a part a reload was for that differs again is
+  the old valve. Testers' members (FL 26.2.2 on both sides, a big project) always reloaded once ~15 s
+  after joining: channels, patterns and playlist tracks differed, and still did after the reload, which
+  threw away what they had done meanwhile (a plugin edit).
+  - Tried first and wrong: "the first check within 60 s of a load" hid a real difference made just after a
+    reload (the suite's MIDI test, then `stress` mixer volumes); marking at once what differs right after
+    the load hid `stress_both`'s channels (the leader restructuring while it sent: its fingerprint and its
+    project weren't quite the same moment).
+  - Mixer volumes are left to the regular checks: they skip automated knobs (`auto_target`), a list
+    `links_scan` makes again only after the load, so right after it the two FLs left out different knobs.
+  - The digest also carries the leader's channel count (`nch`), logged with the valve's line.
+- Kept tracks / channels (sync options) leave out the parts they make differ: the leader's digest says
+  what it keeps (`keep`: 1 mixer tracks, 2 channels); a member leaves out mixer names, routes and volumes
+  (or channels) while it or the leader keeps any.
 - Input doesn't block a check: an edit still settling makes one mismatch, and a reload needs two.
 - **Live:**
   - B's mixer volume moved with no input there (taken for automation, so not sent): two mismatches,
@@ -1552,3 +1570,51 @@ Hidden while FL is minimized or Show cursors is off, and where another window co
 - FL 2026's form classes under the main form: `TStepSeqForm` (channel rack), `TFXForm` (mixer), `TEventEditForm`.
 - `client/dev/live_test.py` `merge` needs a session in merge mode (`PULP_NOTES_MODE=merge` on the FL that creates it, else
   skipped). The whole suite passes in both modes. The tests read the log; how the glow looks has to be checked by eye.
+
+## 12. Sync options, and a reload that keeps your plugin edits
+
+### What else syncs (engine "sync options")
+- `so_on(k)`: the session's choice (`g_soSess`, the leader's, from `sync.opts`) and not turned off here
+  (`g_soSkip`, pulp.ini `sync_skip_*`). The leader's own come from pulp.ini `sync_mv` / `sync_solo` /
+  `sync_view` and go out on GUI_SETTINGS, when it becomes the leader, and to each joiner. Pulp's window
+  gets `GUI_SYNC` "<we lead>\t<mv>\t<solo>\t<view>".
+- Main volume: `sync_param_ok(MAIN_VOL_ID)` = `so_on(SO_MV)`, in the one inbound entry (`route_inbound`)
+  and both send paths (DETECT, `param_send`). `GLOBAL_SUBS` watches sub 0 for it.
+- Follow the leader: the leader polls `cur_pat` / `cur_arr` (250 ms) and sends `view`; a member with it on
+  runs `T_VIEW` (`SETARR`, `PATSELECT`).
+- Solo: `MIXSOLO` (`sub_127C2A0(track, 1 / 0, 2)`, a signature row now) and the channel toggle
+  `chsolo_detour(ch, 0)` apply `solo` ops (`T_SOLO`). `sync_solo_poll` sends the soloed track / channel
+  (-1 none) when it changes, not within 800 ms of an apply (the echo). The usual local-solo handling keeps
+  everyone's shared mutes on every FL. Live (three FLs): B's mixer solo solos A and C, unsolo puts back the
+  shared mutes everywhere.
+- Kept on this FL (`keep_mix` / `keep_ch`, by track identity `mix_tid` and channel object, so moves don't
+  matter): params (`sync_param_ok`), plugin states (`do_snap`, `T_LOAD`), fx clears, names / colors / routes
+  (`meta_kept`) are neither sent nor applied. After a project load `keep_rebind` finds them again by name
+  (an unnamed one by number). Unticking one re-syncs (`resync`): its values here are this FL's own.
+  ponytail: a reload gives kept tracks' knobs and names the leader's values (their plugins are carried).
+
+### A reload keeps this FL's plugin edits (`carry_take` / `carry_apply`)
+- A plugin state goes out once it settles (`SETTLE_ACT_MS`), one that moves no knob with the round-robin
+  check (a minute in a big project), Edison's when it's done; one sent just before the leader took its
+  project isn't in it. A member reloading then lost it, and so did everyone (a tester, 3+ people: on
+  26.12.09.3 every join reloaded every member too).
+- Before a member loads the leader's project for the song it has (`"same":1`: a join answer or a re-sync,
+  from `do_projsnap`; and `g_haveSong`), the states of plugins worked in here (`unit_touched`, pending
+  activity, an Edison hold) that differ from their baseline, or went out in the last 10 s (`sentAt`), are
+  saved. After the load (`do_projdone`, before the held ops replay) each goes back into the same unit:
+  same channel / slot with the same plugin and channel name, else the one channel with that name and
+  plugin; an effect slot that is empty there takes it. It is sent under the plugin lock; a peer holding
+  that lock wins. Same state already there: nothing done.
+- Not for the leader's new song (`leader_project_loaded` sends `same` 0) or a member's local load
+  (`g_haveSong` cleared).
+- Live (`live_test.py carry`, three FLs): B loads Fruity Delay 3 into an empty slot and at once asks for
+  a re-sync; after B's reload A, B and C all have it, the same state.
+
+### Testing with three FLs on one PC
+- Testers' problems showed with 3+ people; two members reloading at once only happens with three or more.
+  Several test FLs share pulp.ini, Documents and the projects folder: give each its own projects folder
+  (`PULP_PROJECTS_DIR`, like `PULP_SHARED_DIR`). Without it, two members reloading in the same second wrote
+  and opened one session copy (`<song>_pulp_MMDD_hhmm.flp`): one got "could not write" and stayed out of
+  step, the other hung inside FL's loader.
+- `live_test.py` takes a third FL as C (`mk.C`, "I am C"); `ini_for(pid, ...)` writes pulp.ini, has that FL
+  alone read it again (GUI_SETTINGS), and puts the file back.

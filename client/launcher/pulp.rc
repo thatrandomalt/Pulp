@@ -50,74 +50,120 @@ BEGIN
     PUSHBUTTON      "Cancel", IDCANCEL, 280, 208, 50, 15
 END
 
-IDD_MAIN DIALOGEX 0, 0, 560, 392
+IDD_SYNC DIALOGEX 0, 0, 340, 268
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Sync options"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_SY_INFO, 10, 8, 320, 20
+    LTEXT           "Also sync", -1, 10, 32, 150, 10
+    LTEXT           "Session", -1, 222, 32, 40, 10
+    LTEXT           "On my FL", -1, 268, 32, 50, 10
+    LTEXT           "Main volume", -1, 10, 46, 200, 10
+    AUTOCHECKBOX    "", IDC_SY_MV, 230, 45, 12, 10
+    AUTOCHECKBOX    "", IDC_SY_MV_ME, 280, 45, 12, 10
+    LTEXT           "Solo (mixer tracks and the channel rack)", -1, 10, 60, 200, 10
+    AUTOCHECKBOX    "", IDC_SY_SOLO, 230, 59, 12, 10
+    AUTOCHECKBOX    "", IDC_SY_SOLO_ME, 280, 59, 12, 10
+    LTEXT           "Follow the leader's pattern and arrangement", -1, 10, 74, 200, 10
+    AUTOCHECKBOX    "", IDC_SY_VIEW, 230, 73, 12, 10
+    AUTOCHECKBOX    "", IDC_SY_VIEW_ME, 280, 73, 12, 10
+    LTEXT           "Keep on this FL only (click one to tick it): not sent to the others, and their changes to it aren't applied here. Unticking one loads the session's project again.", -1, 10, 90, 320, 20
+    LTEXT           "Mixer tracks", -1, 10, 112, 150, 10
+    LISTBOX         IDC_SY_MIX, 10, 123, 155, 100, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Channels", -1, 175, 112, 150, 10
+    LISTBOX         IDC_SY_CH, 175, 123, 155, 100, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Keep a plugin I change locked to me for", -1, 10, 232, 128, 10
+    EDITTEXT        IDC_SY_LOCK, 140, 230, 20, 13, ES_NUMBER
+    LTEXT           "s (1-10)", -1, 164, 232, 44, 10
+    PUSHBUTTON      "Refresh lists", IDC_SY_REFRESH, 10, 248, 56, 14
+    DEFPUSHBUTTON   "Close", IDOK, 280, 248, 50, 14
+END
+
+IDD_SETTINGS DIALOGEX 0, 0, 300, 196
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Pulp settings"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    GROUPBOX        " FL Studio ", -1, 6, 6, 288, 44
+    AUTOCHECKBOX    "Attach to FL automatically (off: Join asks which FL to use)", IDC_M_AUTOATTACH, 14, 19, 214, 10
+    PUSHBUTTON      "FL folder...", IDC_M_CHANGEFL, 232, 16, 54, 14
+    AUTOCHECKBOX    "Show the others' mouse cursors in FL", IDC_S_CURSORS, 14, 33, 214, 10
+    GROUPBOX        " Projects ", -1, 6, 54, 288, 70
+    LTEXT           "Name for a new song (when you lead with an untitled project):", -1, 14, 67, 200, 10
+    EDITTEXT        IDC_M_SONG, 214, 65, 72, 13, ES_AUTOHSCROLL
+    AUTOCHECKBOX    "Back up the project every", IDC_M_BACKUP, 14, 87, 94, 10
+    EDITTEXT        IDC_M_BACKUPMIN, 109, 85, 22, 13, ES_NUMBER
+    LTEXT           "min", -1, 134, 87, 20, 10
+    PUSHBUTTON      "Change projects folder...", IDC_M_PROJDIR, 14, 103, 92, 14
+    PUSHBUTTON      "Shared folder", IDC_M_SHARED, 110, 103, 62, 14
+    GROUPBOX        " Troubleshooting ", -1, 6, 128, 288, 44
+    AUTOCHECKBOX    "Detailed log (everything sent and received, for whoever helps)", IDC_S_DETAIL, 14, 141, 270, 10
+    PUSHBUTTON      "Crash reports", IDC_M_CRASHES, 14, 154, 62, 14
+    PUSHBUTTON      "Clear cache...", IDC_M_CLEARCACHE, 80, 154, 62, 14
+    DEFPUSHBUTTON   "Close", IDOK, 240, 177, 54, 14
+END
+
+IDD_HOSTOPTS DIALOGEX 0, 0, 300, 104
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Host options"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    AUTOCHECKBOX    "Open the port on my router automatically (UPnP), so people outside my network can join", IDC_H_UPNP, 10, 10, 284, 10
+    LTEXT           "Max people:", -1, 10, 27, 44, 10
+    EDITTEXT        IDC_H_MAXPEOPLE, 56, 25, 26, 13, ES_NUMBER
+    AUTOCHECKBOX    "Let the session leader use the people controls too (when this PC doesn't join)", IDC_H_LEADERCTL, 10, 44, 284, 10
+    AUTOCHECKBOX    "Merge notes when two people edit the same instrument, instead of locking", IDC_H_MERGE, 10, 58, 284, 10
+    LTEXT           "", IDC_HO_INFO, 10, 74, 220, 20
+    DEFPUSHBUTTON   "Close", IDOK, 244, 85, 50, 14
+END
+
+IDD_MAIN DIALOGEX 0, 0, 560, 300
 STYLE DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME
 CAPTION "Pulp"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     LTEXT           "Your name:", -1, 10, 11, 42, 10
     EDITTEXT        IDC_M_NAME, 54, 9, 110, 13, ES_AUTOHSCROLL
-    LTEXT           "New song name (optional):", -1, 172, 11, 88, 10
-    EDITTEXT        IDC_M_SONG, 262, 9, 70, 13, ES_AUTOHSCROLL
-    LTEXT           "", IDC_M_FLINFO, 10, 27, 158, 10, SS_ENDELLIPSIS
-    AUTOCHECKBOX    "Attach to FL automatically", IDC_M_AUTOATTACH, 172, 26, 102, 10
-    PUSHBUTTON      "FL folder...", IDC_M_CHANGEFL, 278, 24, 54, 14
+    LTEXT           "", IDC_M_FLINFO, 172, 11, 102, 10, SS_ENDELLIPSIS
+    PUSHBUTTON      "Settings...", IDC_M_SETTINGS, 278, 8, 56, 14
 
-    GROUPBOX        " Join a session ", -1, 6, 43, 328, 62
-    LTEXT           "Server address (from whoever hosts, e.g. ws://203.0.113.7:8080):", -1, 14, 54, 312, 10
-    EDITTEXT        IDC_J_URL, 14, 65, 312, 13, ES_AUTOHSCROLL
-    LTEXT           "Password:", -1, 14, 86, 38, 10
-    EDITTEXT        IDC_J_PW, 54, 84, 110, 13, ES_AUTOHSCROLL | ES_PASSWORD
-    AUTOCHECKBOX    "Remember", IDC_J_REMEMBER, 172, 86, 50, 10
-    PUSHBUTTON      "Rooms...", IDC_J_ROOMS, 226, 83, 40, 15
-    DEFPUSHBUTTON   "Join", IDC_J_JOIN, 270, 83, 56, 15
+    GROUPBOX        " Join a session ", -1, 6, 28, 328, 60
+    LTEXT           "Server address (from whoever hosts, e.g. ws://203.0.113.7:8080):", -1, 14, 40, 312, 10
+    EDITTEXT        IDC_J_URL, 14, 51, 312, 13, ES_AUTOHSCROLL
+    LTEXT           "Password:", -1, 14, 71, 38, 10
+    EDITTEXT        IDC_J_PW, 54, 69, 110, 13, ES_AUTOHSCROLL | ES_PASSWORD
+    AUTOCHECKBOX    "Remember", IDC_J_REMEMBER, 172, 71, 50, 10
+    PUSHBUTTON      "Rooms...", IDC_J_ROOMS, 226, 68, 40, 15
+    DEFPUSHBUTTON   "Join", IDC_J_JOIN, 270, 68, 56, 15
 
-    GROUPBOX        " Host a session on this PC (nothing else to install) ", -1, 6, 111, 328, 160
-    LTEXT           "Port:", -1, 14, 125, 20, 10
-    EDITTEXT        IDC_H_PORT, 36, 123, 34, 13, ES_NUMBER
-    LTEXT           "Password:", -1, 80, 125, 36, 10
-    EDITTEXT        IDC_H_PW, 118, 123, 110, 13, ES_AUTOHSCROLL | ES_PASSWORD
-    PUSHBUTTON      "Start hosting", IDC_H_START, 270, 122, 56, 15
-    AUTOCHECKBOX    "Open the port on my router automatically (UPnP), so people outside my network can join", IDC_H_UPNP, 14, 141, 312, 10
-    AUTOCHECKBOX    "Also open FL on this PC and join", IDC_H_ALSOFL, 14, 154, 190, 10
-    LTEXT           "Max people:", -1, 214, 155, 44, 10
-    EDITTEXT        IDC_H_MAXPEOPLE, 260, 153, 26, 13, ES_NUMBER
-    LTEXT           "Not hosting.", IDC_H_STATUS, 14, 169, 312, 36
-    LTEXT           "Address to give the others:", -1, 14, 209, 120, 10
-    EDITTEXT        IDC_H_SHARE, 14, 220, 256, 13, ES_AUTOHSCROLL | ES_READONLY
-    PUSHBUTTON      "Copy", IDC_H_COPY, 274, 219, 52, 15
-    AUTOCHECKBOX    "Let the session leader use the people controls too (when this PC doesn't join)", IDC_H_LEADERCTL, 14, 241, 312, 10
-    AUTOCHECKBOX    "Merge notes when two people edit the same instrument, instead of locking", IDC_H_MERGE, 14, 254, 312, 10
+    GROUPBOX        " Host a session on this PC ", -1, 6, 94, 328, 104
+    LTEXT           "Port:", -1, 14, 108, 20, 10
+    EDITTEXT        IDC_H_PORT, 36, 106, 34, 13, ES_NUMBER
+    LTEXT           "Password:", -1, 80, 108, 36, 10
+    EDITTEXT        IDC_H_PW, 118, 106, 110, 13, ES_AUTOHSCROLL | ES_PASSWORD
+    PUSHBUTTON      "Start hosting", IDC_H_START, 270, 105, 56, 15
+    AUTOCHECKBOX    "Also open FL on this PC and join", IDC_H_ALSOFL, 14, 125, 190, 10
+    PUSHBUTTON      "Host options...", IDC_H_OPTIONS, 266, 122, 60, 14
+    LTEXT           "Not hosting.", IDC_H_STATUS, 14, 140, 312, 26
+    LTEXT           "Address to give the others:", -1, 14, 166, 120, 10
+    EDITTEXT        IDC_H_SHARE, 14, 177, 256, 13, ES_AUTOHSCROLL | ES_READONLY
+    PUSHBUTTON      "Copy", IDC_H_COPY, 274, 176, 52, 15
 
-    GROUPBOX        " Session ", -1, 340, 6, 214, 265
-    LTEXT           "FL isn't running.", IDC_S_STATUS, 348, 18, 198, 50
-    EDITTEXT        IDC_S_LOG, 348, 72, 198, 140, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_NOHIDESEL | WS_VSCROLL | WS_HSCROLL
-    PUSHBUTTON      "Resync from host...", IDC_S_RESYNC, 348, 215, 80, 14
-    AUTOCHECKBOX    "Detailed log", IDC_S_DETAIL, 348, 235, 62, 10
-    AUTOCHECKBOX    "Show cursors", IDC_S_CURSORS, 412, 235, 66, 10
-    PUSHBUTTON      "Export log...", IDC_S_EXPORT, 488, 232, 58, 14
-    LTEXT           "Keep a plugin I change locked to me for", -1, 348, 253, 128, 10
-    EDITTEXT        IDC_S_LOCK, 478, 251, 20, 13, ES_NUMBER
-    LTEXT           "s (1-10)", -1, 502, 253, 44, 10
+    GROUPBOX        " People in the session ", -1, 6, 204, 328, 70
+    LISTBOX         IDC_PL_LIST, 14, 216, 312, 40, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_PL_INFO, 14, 259, 312, 10
 
-    GROUPBOX        " People in the session ", -1, 6, 277, 548, 72
-    LISTBOX         IDC_PL_LIST, 14, 289, 380, 54, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON      "Make leader...", IDC_PL_HOST, 400, 289, 70, 15
-    PUSHBUTTON      "Sync-only", IDC_PL_SYNC, 476, 289, 70, 15
-    PUSHBUTTON      "Remove...", IDC_PL_KICK, 400, 307, 70, 15
-    PUSHBUTTON      "Ban IP...", IDC_PL_BANIP, 476, 307, 70, 15
-    LTEXT           "", IDC_PL_INFO, 400, 325, 146, 20
+    GROUPBOX        " Session ", -1, 340, 6, 214, 268
+    LTEXT           "FL isn't running.", IDC_S_STATUS, 348, 18, 198, 44
+    EDITTEXT        IDC_S_LOG, 348, 64, 198, 184, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_NOHIDESEL | WS_VSCROLL | WS_HSCROLL
+    PUSHBUTTON      "Resync from host...", IDC_S_RESYNC, 348, 253, 72, 14
+    PUSHBUTTON      "Sync options...", IDC_S_SYNCOPTS, 424, 253, 62, 14
+    PUSHBUTTON      "Export log...", IDC_S_EXPORT, 490, 253, 56, 14
 
-    PUSHBUTTON      "Open FL without connecting", IDC_M_OPENFL, 6, 355, 110, 15
-    AUTOCHECKBOX    "Back up the project every", IDC_M_BACKUP, 124, 358, 94, 10
-    EDITTEXT        IDC_M_BACKUPMIN, 219, 356, 22, 13, ES_NUMBER
-    LTEXT           "min", -1, 244, 358, 14, 10
-    PUSHBUTTON      "Close", IDCANCEL, 500, 355, 54, 15
-    PUSHBUTTON      "Projects folder", IDC_M_PROJECTS, 6, 374, 66, 15
-    PUSHBUTTON      "Change...", IDC_M_PROJDIR, 76, 374, 46, 15
-    PUSHBUTTON      "Shared folder", IDC_M_SHARED, 126, 374, 62, 15
-    PUSHBUTTON      "Crash reports", IDC_M_CRASHES, 192, 374, 62, 15
-    PUSHBUTTON      "Clear cache...", IDC_M_CLEARCACHE, 258, 374, 62, 15
+    PUSHBUTTON      "Open FL without connecting", IDC_M_OPENFL, 6, 280, 110, 15
+    PUSHBUTTON      "Projects folder", IDC_M_PROJECTS, 120, 280, 66, 15
+    PUSHBUTTON      "Close", IDCANCEL, 500, 280, 54, 15
 END
 
 VS_VERSION_INFO VERSIONINFO

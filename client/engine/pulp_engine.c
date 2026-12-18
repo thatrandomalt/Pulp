@@ -132,9 +132,10 @@ static const uint32_t SUBS[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 1
 // Mixer track: vol, pan, stereo separation, then the built-in EQ: 3 bands of gain, freq, Q.
 static const uint32_t MIX_SUBS[] = { 0x1fc0, 0x1fc1, 0x1fc2,
                                      0x1fd0, 0x1fd1, 0x1fd2, 0x1fd8, 0x1fd9, 0x1fda, 0x1fe0, 0x1fe1, 0x1fe2 };
-// Project-wide: swing, main pitch, tempo. The main volume (sub 0) is each person's own listening
-// level, like solo: not synced.
-static const uint32_t GLOBAL_SUBS[] = { 1, 2, 5 };
+// Project-wide: main volume, swing, main pitch, tempo. The main volume (sub 0) is each person's own listening
+// level, like solo, unless the session syncs it (sync options).
+static const uint32_t GLOBAL_SUBS[] = { 0, 1, 2, 5 };  // (the main volume is watched, and synced only if the
+                                                        //  session has it on: sync_param_ok)
 #define MAIN_VOL_ID GLOBAL_ID(0)
 
 typedef void (*setenabled_t)(int track, int enabled);
@@ -163,6 +164,26 @@ static int  arr_count(void);
 static char *arr_obj(int arr);
 static int g_haveSong;
 static int  project_for_another(const char *m);
+static void sync_opts_read(void);           // sync options (the session part, after the hello)
+static void sync_opts_role(int force);
+static void sync_gui(void);
+static void keep_gui(void);
+static void keep_set(const char *t);
+static void keep_rebind(void);
+static void sync_view_poll(DWORD now);
+static void sync_solo_poll(DWORD now);
+static void sync_opts_send(void);
+// the desync safety net's parts (its section)
+enum { DG_CH, DG_MX, DG_RT, DG_PAT, DG_PLT, DG_MARK, DG_TSIG, DG_PMARK, DG_NOTES, DG_CLIPS, DG_LINKS, DG_VOL, DG_N };
+static void digest_take(uint32_t *d, int *arrOut);
+static int  keep_skips(int k);
+static const char *const DG_TAG[DG_N] = { "channels", "mixer names", "routes", "patterns", "playlist tracks", "markers",
+                                          "time signature", "pattern markers", "notes", "clips", "automation links", "mixer volumes" };
+
+static volatile LONG g_loadDiff, g_loadSame;   // parts that differed / matched right after loading the leader's project
+static uint32_t g_loadD[DG_N], g_loadL[DG_N];  //   ours and the leader's fingerprint then
+static void unit_name_of(int kind, int i, char *out, int cap);
+static int  plug_lock_send(int unit, int a, int b, char *key, int cap);
 static int  input_recent(DWORD now);
 static void units_capture_all(void);
 static int  closing_now(void);
@@ -358,7 +379,7 @@ static gridrefresh_t g_gridRefresh;
 enum { T_PARAM, T_SNAP, T_LOAD, T_ADDCH, T_DELCH, T_STRUCT, T_FULL, T_ORDER, T_FXCLEAR, T_FXSYNC,
        T_NOTESNAP, T_NOTES, T_NOTESYNC, T_PROJLOAD, T_PROJDONE, T_PROJSNAP,
        T_CLIPSNAP, T_CLIPS, T_UNITREVERT, T_HINT, T_METASNAP, T_META, T_PATOP, T_RELOADU, T_PLUGFOCUS,
-       T_MIXSTRUCT, T_NAMEPROJ, T_PCOUNT, T_ARRSTRUCT, T_ARROP };
+       T_MIXSTRUCT, T_NAMEPROJ, T_PCOUNT, T_ARRSTRUCT, T_ARROP, T_VIEW, T_SOLO };
 enum { U_CH, U_FX };
 enum { SNAP_BASELINE, SNAP_IF_DIFF, SNAP_FORCE, SNAP_COLLECT, SNAP_RESEND };   // RESEND: FORCE, for links_resend_into
 #define QCAP 16384
@@ -380,6 +401,8 @@ typedef struct {
     int sc[3];               // someone else's op: the sender's structure counts when it sent it (-1: none; sc_rebase)
     uint32_t glow;           // someone else's op: 0x80000000 | the sender's color (what it changes glows in that color)
 } QItem;
+static void do_view(const QItem *it);            // (sync options)
+static void do_solo(const QItem *it);
 static void run_task_inner(const QItem *it);
 static QItem g_q[QCAP];
 static int g_qh = 0, g_qt = 0;
@@ -944,6 +967,7 @@ typedef struct {
     DWORD heldAt;            // a state of ours held back (Edison not done yet) at this tick, 0 = none
     uint64_t heldHash;       //   the state that check saved (0: none saved); the same one next time goes out
     const char *heldWhy;     //   why (logged when it changes)
+    DWORD sentAt;            // a state of ours last went out (carry_take)
 } Unit;
 
 #define BURST_PARAMS     8       // params of one unit changing in one poll tick = preset load
@@ -1024,6 +1048,34 @@ static void *mix_tid(int t) {
 }
 static void *unit_obj(int unit, int a, int b) { return unit == U_CH ? chan_obj(a) : fx_obj(a, b); }
 static int   unit_mask(int unit) { return unit == U_CH ? MASK_CHAN : MASK_FX; }
+
+// ---- sync options (pulp.exe's Sync options panel; the session part: "sync options" further down) ----
+// Things each person keeps to themselves unless the session turns them on: the main volume, solo (the mixer's and
+// the channel rack's) and which pattern / arrangement one is on. The leader ("the host") decides for the session;
+// each person can turn any of them off for their own FL. One syncs between the people who have it on: they send
+// it and apply it, the others do neither.
+// And the mixer inserts / channels someone keeps on their FL only (by identity: they follow moves; a project load
+// starts over): their params, plugin states, names, colors and routes aren't sent, and the others' changes to
+// them aren't applied here.
+enum { SO_MV, SO_SOLO, SO_VIEW, SO_N };
+static volatile LONG g_soSess[SO_N];      // the session's choices (the leader's; ours while we lead)
+static volatile LONG g_soSkip[SO_N];      // turned off for this FL
+static int so_on(int k) { return g_soSess[k] && !g_soSkip[k]; }
+#define KEEP_MAX 64
+static void *g_keepMix[KEEP_MAX], *g_keepCh[KEEP_MAX];   // identities (mix_tid / channel object); main thread writes
+static volatile LONG g_nKeepMix, g_nKeepCh;
+static int keep_has(void *const *set, LONG n, void *id) { LONG i; for (i = 0; id && i < n; i++) if (set[i] == id) return 1; return 0; }
+static int keep_mix(int t) { return g_nKeepMix && t >= 0 && t < MAX_MIX && keep_has(g_keepMix, g_nKeepMix, mix_tid(t)); }
+static int keep_ch(int c) { return g_nKeepCh && c >= 0 && c < MAX_CH && keep_has(g_keepCh, g_nKeepCh, chan_at(c)); }
+static int keep_unit(int unit, int a) { return unit == U_CH ? keep_ch(a) : keep_mix(a); }
+// A param of a track / channel kept here, or the main volume while that isn't on: neither sent nor applied.
+static int sync_param_ok(uint32_t id) {
+    if (id == MAIN_VOL_ID) return so_on(SO_MV);
+    if (IS_MUTE_ID(id)) return !keep_mix((int)(id & 0xFFFFFu));
+    if (id >= 0x70000000u && id < 0x80000000u) return !keep_mix((int)((id - 0x70000000u) >> 22));
+    if (id < 0x40000000u) return !keep_ch((int)(id >> 16));
+    return 1;
+}
 
 static int ptr_cmp(const void *a, const void *b) {
     uintptr_t x = *(const uintptr_t *)a, y = *(const uintptr_t *)b;
@@ -1640,6 +1692,7 @@ static void do_snap(const QItem *it) {
         return;
     }
     u->heldAt = 0; u->heldHash = 0;
+    if (send && keep_unit(it->unit, it->a)) send = 0;           // kept on this FL (sync options)
     if (send) {
         if (!plug_lock_send(it->unit, it->a, it->b, key, sizeof(key))) {
             // someone else is editing this plugin: put back the state everyone agreed on
@@ -1649,6 +1702,7 @@ static void do_snap(const QItem *it) {
         }
         send_unit("plug.state", it->unit, it->a, it->b, d, n, key);
         u->editGen++;
+        u->sentAt = GetTickCount();
         if (it->mode == SNAP_FORCE) links_resend_into(it->unit, it->a, it->b);
     }
     plug_agreed_set(it->unit, it->a, it->b, d, n);
@@ -2211,7 +2265,7 @@ static void do_struct(void) {
             else if (was) {
                 char m[112];
                 sprintf_s(m, sizeof(m), "{\"t\":\"op\",\"op\":{\"kind\":\"fx.clear\",\"trk\":%d,\"slot\":%d}}", t, s);
-                ws_send(m);
+                if (!keep_mix(t)) ws_send(m);                // (kept on this FL: sync options)
                 u->identAt = 0; u->lastAct = 0; u->hash = 0;
                 plug_agreed_set(U_FX, t, s, NULL, 0);
                 logmsg("PLUG removed from fx %d/%d (sent fx.clear)", t, s);
@@ -3038,6 +3092,8 @@ static void pat_len_recalc(int p) {
 
 enum { M_MIX, M_ROUTE, M_CHAN, M_PAT, M_PLT, M_MARK, M_TSIG, M_PMARK, M_NTYPES };
 static const char *const M_TAG[M_NTYPES] = { "mx", "rt", "ch", "pt", "pl", "mk", "ts", "pm" };
+// A mixer track's name / color / routes, or a channel's name / color, kept on this FL (sync options).
+static int meta_kept(int t, int i) { return (t == M_MIX || t == M_ROUTE) ? keep_mix(i) : t == M_CHAN ? keep_ch(i) : 0; }
 static uint64_t g_mHash[M_NTYPES][META_MAX];   // last state sent or applied
 static uint64_t g_mSeen[M_NTYPES][META_MAX];   // last state the scanner saw
 static DWORD    g_mAt[M_NTYPES][META_MAX];     // when g_mSeen last moved (0 = settled/handled)
@@ -3637,6 +3693,7 @@ static void do_metasnap(const QItem *it) {
     }
     h = meta_hash(t, i);
     if (!h || h == g_mHash[t][i]) return;
+    if (meta_kept(t, i)) { g_mHash[t][i] = h; return; }      // kept on this FL (sync options)
     char *m = meta_json(t, i);
     if (!m) return;
     ws_send(m);
@@ -3783,6 +3840,7 @@ static void do_meta(const QItem *it) {
     if (!e) return;
     for (t = 0; t < M_NTYPES && strncmp(e + 5, M_TAG[t], 2) != 0; t++) {}
     if (t == M_NTYPES || !int_after(m, NULL, "\"i\":", &i) || !meta_valid(t, i)) { logmsg("META %.2s %d: no such target here", e + 5, i); return; }
+    if (meta_kept(t, i)) { logmsg("KEEP %s %d is kept on this FL: someone's change to it not applied", M_TAG[t], i); return; }
     if (g_isLeader && g_mSentAt[t][i] && now - g_mSentAt[t][i] < META_CONFLICT_MS) {
         // both changed it at once: the leader's value wins; send ours again so the peer converges
         g_mHash[t][i] = 0;
@@ -4158,7 +4216,7 @@ static void gui_status_again(void) {
 static void gui_log(const char *line) {
     static const char *const KEEP[] = { "PROJECT ", "SAMPLES uploaded", "SAMPLES downloaded", "SAMPLES gave up",
                                         "SAMPLES could not", "SAMPLES upload", "SAMPLES the server", "MIX ", "LOCK ",
-                                        "PLUGIN ", "SYNC ", "SHARED " };
+                                        "PLUGIN ", "SYNC ", "SHARED ", "CARRY ", "KEEP " };
     static const char *const NOISE[] = { "DETECT ", "APPLY ", "OP ", "CURSOR ", "PLUGFOCUS", "BEAT " };
     int i;
     if (g_logDetailed) {
@@ -4236,7 +4294,7 @@ static void gui_command(HWND from, const COPYDATASTRUCT *cd) {
     t[n] = 0;
     if (from && IsWindow(from)) g_gui = from;
     switch ((int)cd->dwData) {
-    case GUI_HELLO: gui_status_again(); if (g_peersJson[0]) on_peers(g_peersJson); break;
+    case GUI_HELLO: gui_status_again(); if (g_peersJson[0]) on_peers(g_peersJson); sync_gui(); break;
     case GUI_CONNECT:
         pw = strchr(t, '\n');
         if (pw) *pw++ = 0;
@@ -4269,7 +4327,10 @@ static void gui_command(HWND from, const COPYDATASTRUCT *cd) {
         logmsg("settings: others' cursors %s; plugin lock %ld s, project backup every %ld min (0 = off), detailed log %s", g_showCursors ? "shown" : "hidden", g_plugLockMs / 1000, g_backupMin,
                g_logDetailed ? "on" : "off");
         if (g_isLeader && g_netState == NET_ON) leader_name_project();   // a song name typed in mid-session
+        sync_opts_read();
         break;
+    case GUI_ITEMS: keep_gui(); break;                 // the Sync options panel wants the tracks / channels
+    case GUI_KEEP: keep_set(t); keep_gui(); break;     // ... and ticked / unticked one
     case GUI_RESYNC: resync_asked(); break;
     case GUI_ADMIN: {                  // a host control: "<action>\t<id>\t<on 0/1>" (the server decides if we may)
         char *id = strchr(t, '\t'), *on = id ? strchr(id + 1, '\t') : NULL, m[400], ea[40], ei[160];
@@ -4460,6 +4521,7 @@ static void proj_rebaseline(void) {
     for (t = 0; t < mix_count() && t < MAX_MIX; t++)
         for (s = 0; s < MAX_FX_SLOTS; s++) g_fxU[t][s].inst = plugin_inst(fx_obj(t, s));
     notes_rebaseline();
+    keep_rebind();                      // (before the meta baseline: kept names / colors stay out of it)
     meta_rebaseline();
     rescan();
     slots_reread();
@@ -4480,7 +4542,9 @@ static int editors_closed_cb(void *ctx, int id, const unsigned char *p, size_t n
 // playback. The project number stays (the others carry on with what they have, their edits on the way are
 // still good); a member that loads it takes it as usual. Without "asked", everyone loads it (the leader opened
 // a project, or its "Resync from host").
-static void send_project(unsigned char *d, size_t n, const wchar_t *name, int asked) {
+// same: the song everyone has (a join or a re-sync, do_projsnap), not the leader's new one: a member that has it keeps
+// its own unsent plugin edits across the load (carry_take).
+static void send_project(unsigned char *d, size_t n, const wchar_t *name, int asked, int same) {
     char nm[MAX_PATH * 3], esc[MAX_PATH * 6];
     int i, o = 0;
     flp_walk(d, n, editors_closed_cb, NULL);
@@ -4494,9 +4558,18 @@ static void send_project(unsigned char *d, size_t n, const wchar_t *name, int as
     }
     esc[o] = 0;
     size_t cap = strlen(esc) + (n + 2) / 3 * 4 + 128;
-    char *m = (char *)malloc(cap);
-    int len = sprintf_s(m, cap, "{\"t\":\"op\",\"op\":{\"kind\":\"project.load\",%s\"name\":\"%s\",\"data\":\"",
-                        asked ? "\"asked\":1," : "", esc);           // (up front: a blob reference carries it, big_put)
+    char *m;
+    char dg[24 + DG_N * 12];
+    uint32_t dd[DG_N];
+    int arr = -1, k, len, o2;
+    digest_take(dd, &arr);                                      // (what it is here now: the member compares after its load)
+    o2 = sprintf_s(dg, sizeof(dg), "\"dgarr\":%d,\"dg\":[", arr);
+    for (k = 0; k < DG_N; k++) o2 += sprintf_s(dg + o2, sizeof(dg) - o2, "%s%u", k ? "," : "", dd[k]);
+    sprintf_s(dg + o2, sizeof(dg) - o2, "],");
+    cap += strlen(dg);
+    m = (char *)malloc(cap);
+    len = sprintf_s(m, cap, "{\"t\":\"op\",\"op\":{\"kind\":\"project.load\",%s%s%s\"name\":\"%s\",\"data\":\"",
+                    asked ? "\"asked\":1," : "", same ? "\"same\":1," : "", dg, esc);           // (up front: a blob reference carries it, big_put)
     b64enc(d, (int)n, m + len);
     strcat_s(m, cap, "\"}}");
     if (!asked) InterlockedIncrement(&g_projEpoch);           // (stamped on it: the members take it)
@@ -4579,10 +4652,10 @@ static void leader_project_loaded(void) {
         }
         d = read_file_w(cur, &n);
         if (d && solo_scan()) { int t = 0; flp_walk(d, n, solostrip_cb, &t); }
-        if (d) { send_project(d, n, base_name(cur), 0); free(d); return; }
+        if (d) { send_project(d, n, base_name(cur), 0, 0); free(d); return; }
     }
     d = project_snapshot(&n);
-    if (d) { send_project(d, n, NULL, 0); free(d); }
+    if (d) { send_project(d, n, NULL, 0, 0); free(d); }
 }
 
 static void proj_end(void) {
@@ -4601,6 +4674,125 @@ static void replay_held(void) {
     if (n) logmsg("PROJECT replaying %d ops that arrived during the load", n);
     for (i = 0; i < n; i++) { handle_msg(h[i]); free(h[i]); }
     free(h);
+}
+
+// ---- a reload keeps this FL's own plugin edits ----
+// A member loads the leader's project again when it fell out of step (the safety net, crossed structure changes,
+// "Resync from host", a load cut short). A plugin edit here the leader didn't have went with it: a state goes out once
+// it settles, one that moves no knob with the round-robin check (a minute in a big project), Edison's when it's done,
+// and one sent just before the leader took its project isn't in it (testers: someone's plugin state lost, nobody had
+// it). So before such a load, the states of plugins worked in here that differ from their baseline, or went out in the
+// last CARRY_SENT_MS, are kept; after it each goes back into the same plugin (same channel / slot, plugin and channel
+// name, or else the one channel with that name and plugin) and out to everyone, under the plugin lock like any edit
+// (someone editing it meanwhile wins). Only for the song we have: not a join, not the leader's new song.
+// Plugins of tracks / channels kept on this FL (sync options) come back the same way, unsent.
+// ponytail: plugin states only; names, notes and knobs go out within a second of the edit.
+#define CARRY_MAX      64
+#define CARRY_SENT_MS  10000
+typedef struct { int unit, a, b, keep; wchar_t plug[64]; char name[96]; unsigned char *d; size_t n; } Carry;
+static Carry g_carry[CARRY_MAX];
+static int g_nCarry;
+static int g_carryOff;                     // a member loaded a project itself since the leader's last one
+// The safety net, right after the leader's project is loaded here (before anything else changes it): a part that
+// differs from the leader's fingerprint as it sent the project, and still differs the same way at the next check
+// with neither side changed, is FL's own doing (it tidies some things on load): loading again doesn't change it. A
+// tester's member always reloaded once 15 s after joining, throwing away what they did meanwhile (a plugin edit),
+// and they still differed after. (A leader editing while it sends can make one differ that a reload does fix: then
+// a side has changed by the next check, and it counts as usual.)
+static uint32_t g_projDg[DG_N];
+static int g_projDgArr, g_projDgHave;
+static void load_digest_check(void) {
+    uint32_t d[DG_N];
+    int arr = -1, k;
+    LONG diff = 0, same = 0;
+    char why[256] = "";
+    if (!g_projDgHave) return;
+    g_projDgHave = 0;
+    digest_take(d, &arr);
+    for (k = 0; k < DG_N; k++) {
+        // (mixer volumes leave out automated knobs, a list the poll thread makes again only after the load: the
+        // regular checks have them)
+        if (k == DG_VOL || keep_skips(k) || (k == DG_CLIPS && arr != g_projDgArr)) continue;
+        if (d[k] == g_projDg[k]) { same |= 1 << k; continue; }
+        diff |= 1 << k;
+        g_loadD[k] = d[k]; g_loadL[k] = g_projDg[k];
+        sprintf_s(why + strlen(why), sizeof(why) - strlen(why), "%s%s", why[0] ? ", " : "", DG_TAG[k]);
+    }
+    InterlockedExchange(&g_loadSame, same);
+    InterlockedExchange(&g_loadDiff, diff);
+    if (diff) logmsg("DESYNC %s differ from the leader's right after loading its project (FL's own doing if it stays so)", why);
+}
+static int plugname_cb(void *ctx, int id, const unsigned char *p, size_t n, size_t at, size_t end) {
+    wchar_t *out = (wchar_t *)ctx;
+    size_t k = n / 2 < 63 ? n / 2 : 63;
+    (void)at; (void)end;
+    if (id != EV_PLUGNAME) return 1;
+    memcpy(out, p, k * 2); out[k] = 0;
+    return 0;
+}
+static void carry_free(void) { while (g_nCarry) free(g_carry[--g_nCarry].d); }
+static void carry_one(int unit, int a, int b, Unit *u, DWORD now) {
+    int keep = keep_unit(unit, a), sent = u->sentAt && now - u->sentAt < CARRY_SENT_MS;
+    size_t n = 0;
+    unsigned char *d;
+    Carry *c;
+    if (g_nCarry == CARRY_MAX || (!keep && !sent && !unit_touched(u) && !u->lastAct && !u->heldAt)) return;
+    if (!(d = unit_save(unit, a, b, &n))) return;
+    if (!keep && !sent && u->hash && state_hash(d, n) == u->hash) { free(d); return; }   // nothing the others lack
+    c = &g_carry[g_nCarry++];
+    c->unit = unit; c->a = a; c->b = b; c->keep = keep; c->d = d; c->n = n; c->plug[0] = 0; c->name[0] = 0;
+    flp_walk(d, n, plugname_cb, c->plug);
+    if (unit == U_CH) unit_name_of('c', a, c->name, sizeof(c->name));
+}
+static void carry_take(void) {             // main thread, before the load
+    DWORD now = GetTickCount();
+    int i, t, s, n = g_nChKnown;
+    for (i = 0; i < n && i < MAX_CH; i++) carry_one(U_CH, i, 0, &g_chU[i], now);
+    for (t = 0; t < mix_count() && t < MAX_MIX; t++)
+        for (s = 0; s < MAX_FX_SLOTS; s++) carry_one(U_FX, t, s, &g_fxU[t][s], now);
+    if (g_nCarry) logmsg("CARRY %d plugin state(s) of ours the leader may not have: kept for after the load", g_nCarry);
+}
+// 0 = not this plugin, 1 = it, 2 = it, with this state already
+static int carry_same(const Carry *c, int a) {
+    wchar_t plug[64] = L"";
+    char nm[96];
+    size_t n = 0;
+    unsigned char *d;
+    int r;
+    if (c->unit == U_CH) { unit_name_of('c', a, nm, sizeof(nm)); if (strcmp(nm, c->name)) return 0; }
+    if (!(d = unit_save(c->unit, a, c->b, &n))) return c->unit == U_FX && fx_obj(a, c->b) ? 1 : 0;   // an empty slot: ours goes in
+    flp_walk(d, n, plugname_cb, plug);
+    r = wcscmp(plug, c->plug) ? 0 : state_hash(d, n) == state_hash(c->d, c->n) ? 2 : 1;
+    free(d);
+    return r;
+}
+static void carry_apply(void) {            // main thread, after the load (proj_rebaseline)
+    int i, k;
+    for (i = 0; i < g_nCarry; i++) {
+        Carry *c = &g_carry[i];
+        int a = -1, r = carry_same(c, c->a), j, nc;
+        char key[32], *path;
+        void **items;
+        FILE *f = NULL;
+        if (r) a = c->a;
+        else if (c->unit == U_CH && c->name[0])                    // moved: the one channel with its name and plugin
+            for (j = 0, nc = chan_list(&items); items && j < nc; j++)
+                if (j != c->a && (k = carry_same(c, j)) != 0) { if (a >= 0) { a = -2; break; } a = j; r = k; }
+        if (a < 0) { logmsg("CARRY %s %d/%d '%S': %s after the load: not put back", c->unit == U_CH ? "ch" : "fx", c->a, c->b, c->plug, a == -2 ? "two like it" : "not found"); continue; }
+        if (r == 2) { logmsg("CARRY %s %d/%d '%S': the leader's project has it already", c->unit == U_CH ? "ch" : "fx", a, c->b, c->plug); continue; }
+        if (!c->keep && !plug_lock_send(c->unit, a, c->b, key, sizeof(key))) {
+            logmsg("CARRY %s %d/%d '%S': someone else is editing it: theirs stays", c->unit == U_CH ? "ch" : "fx", a, c->b, c->plug);
+            continue;
+        }
+        path = tmp_path("cv");
+        if (fopen_s(&f, path, "wb") != 0 || !f) { free(path); continue; }
+        fwrite(c->d, 1, c->n, f); fclose(f);
+        enqueue_unit(T_LOAD, c->unit, a, c->b, 0, path);
+        if (!c->keep) { send_unit("plug.state", c->unit, a, c->b, c->d, c->n, key); unit_ptr(c->unit, a, c->b)->editGen++; }
+        logmsg("CARRY %s %d/%d '%S': our state put back after the load%s", c->unit == U_CH ? "ch" : "fx", a, c->b, c->plug,
+               c->keep ? " (kept on this FL)" : " and sent");
+    }
+    carry_free();
 }
 
 static void do_projdone(void) {
@@ -4644,11 +4836,15 @@ static void do_projdone(void) {
         }
         return;
     }
-    if (remote) { g_projShortLoads = 0; view_restore(); g_haveSong = 1; g_replayAt = GetTickCount(); InterlockedExchange(&g_replaying, 1); proj_end(); replay_held(); member_reloading(); return; }
+    if (remote) load_digest_check();                           // (before our own view and the held ops change it)
+    if (remote) { g_projShortLoads = 0; view_restore(); g_haveSong = 1; g_carryOff = 0; g_replayAt = GetTickCount(); InterlockedExchange(&g_replaying, 1); proj_end();
+                  carry_apply();                               // (sendable now; ahead of the others' held ops)
+                  replay_held(); member_reloading(); return; }
     proj_end();
     if (g_isLeader) leader_project_loaded();
     else {
         logmsg("PROJECT loaded locally on a member: re-syncing to the leader's project");
+        g_carryOff = 1;                                        // (maybe another song: nothing of it goes into the session's)
         ws_send("{\"t\":\"op\",\"op\":{\"kind\":\"state.req\"}}");
     }
 }
@@ -4715,6 +4911,7 @@ static void do_projload(const QItem *it) {
     int closed;
     DWORD t0 = GetTickCount();
     if (!form || !proj) { logmsg("PROJECT load: FL objects not found"); return; }
+    if (it->a) carry_take(); else carry_free();
     if ((closed = editors_close_all()) > 0) logmsg("PROJECT closed %d plugin window(s) before loading", closed);
     view_save();                                              // (do_projdone puts this FL's own view back)
     {   // how many channels it has: a load cancelled half-way ends with fewer (do_projdone)
@@ -4793,7 +4990,7 @@ static void do_projsnap(int asked) {
     d = project_snapshot(&n);
     if (!d) return;
     fl_ustr(PROJNAME_VA, cur, MAX_PATH);
-    send_project(d, n, cur[0] ? base_name(cur) : NULL, asked);
+    send_project(d, n, cur[0] ? base_name(cur) : NULL, asked, 1);
     free(d);
 }
 
@@ -4889,6 +5086,18 @@ static void on_project_load(const char *m) {
     QItem q; memset(&q, 0, sizeof(q));
     q.type = T_PROJLOAD;
     q.mode = 1;                                                // named: Ctrl+S saves the member's own copy
+    q.a = g_haveSong && !g_carryOff && strstr(m, "\"same\":1") != NULL;   // the song we have, again: our unsent edits stay
+    {   // the leader's fingerprint when it sent it (older Pulps: none)
+        const char *g = strstr(m, "\"dg\":[");
+        int k;
+        g_projDgHave = 0;
+        if (g && g < dk) {
+            char *e;
+            int_after(m, NULL, "\"dgarr\":", &g_projDgArr);
+            for (g += 6, k = 0; k < DG_N && *g && *g != ']'; k++) { g_projDg[k] = (uint32_t)strtoul(g, &e, 10); g = *e == ',' ? e + 1 : e; }
+            g_projDgHave = k == DG_N;
+        }
+    }
     q.path = (char *)_wcsdup(path);
     enqueue(&q);
 }
@@ -5004,6 +5213,7 @@ static int msgbox_detour(void *text, uint32_t flags, void *cb) {
         return (t == MB_YESNO || t == MB_YESNOCANCEL) ? IDYES : IDOK;
     }
     if (g_pulpLoad && text && plugin_warning((const wchar_t *)text, name, 128) && plugin_warning_seen(name)) return IDOK;
+    if ((g_pulpLoad || g_pulpProjLoad) && text) logmsg("FL says, while Pulp loads %s: %.300S", g_pulpProjLoad ? "the leader's project" : "a plugin state", (const wchar_t *)text);
     return ((msgcore_t)(g_flBase + (MSGBOX_CORE_VA - IMG_BASE)))(text, flags, 3, cb);
 }
 // Someone's FL is newer than ours: loading their project or plugin state asks "This project / preset has
@@ -5018,6 +5228,7 @@ static int msgbox2_detour(void *text, uint32_t flags, void *buttons, void *x, vo
                    "If something doesn't sound or open right, update FL Studio.", g_flBuild);
         return (flags & 0xf) == MB_YESNO || (flags & 0xf) == MB_YESNOCANCEL ? IDYES : IDOK;
     }
+    if ((g_pulpLoad || g_pulpProjLoad) && text) logmsg("FL says, while Pulp loads %s: %.300S", g_pulpProjLoad ? "the leader's project" : "a plugin state", (const wchar_t *)text);
     return ((msgcore2_t)(g_flBase + (MSGBOX2_CORE_VA - IMG_BASE)))(text, flags, buttons, x, 3, cb);
 }
 // Replace FL's function at `at` (whose first 12 bytes must be `pro`) with a jump to target.
@@ -7854,6 +8065,11 @@ static void run_task(const QItem *in) {
 }
 
 static void run_task_inner(const QItem *it) {
+    if ((it->type == T_LOAD || it->type == T_FXCLEAR) && it->peer && keep_unit(it->unit, it->a)) {   // (after sc_rebase)
+        logmsg("KEEP %s %d/%d is kept on this FL: someone's change to it not applied", it->unit == U_CH ? "ch" : "fx", it->a, it->b);
+        if (it->type == T_LOAD) { DeleteFileA(it->path); free(it->path); }
+        return;
+    }
     switch (it->type) {
     case T_SNAP:   do_snap(it); break;
     case T_LOAD:   do_load(it); DeleteFileA(it->path); free(it->path); break;
@@ -7882,6 +8098,8 @@ static void run_task_inner(const QItem *it) {
         do_projload(it); free(it->path); break;
     case T_PROJDONE: do_projdone(); break;
     case T_PROJSNAP: do_projsnap(it->mode); break;
+    case T_VIEW:   do_view(it); break;
+    case T_SOLO:   do_solo(it); break;
     case T_CLIPSNAP: do_clipsnap(it); break;
     case T_CLIPS:  do_clips(it); free(it->order); break;
     case T_UNITREVERT: do_unitrevert(it); free(it->path); break;
@@ -8466,6 +8684,7 @@ static int plug_held_by_peer(int unit, int a, int b) {
 // PARAM_SEND_MS: the steps between are dropped, never the newest value.
 static void param_send(Slot *s, const char *key, uint32_t v, DWORD now) {
     char op[160];
+    if (!sync_param_ok(s->id)) { s->sendPending = 0; return; }   // (kept here since it changed: sync options)
     sprintf_s(op, sizeof(op), "{\"t\":\"op\",\"op\":{\"kind\":\"param.set\",\"key\":\"%s\",\"id\":%u,\"v\":%u}}", key, s->id, v);
     ws_send(op);
     s->lastSent = now;
@@ -8743,6 +8962,8 @@ static DWORD WINAPI pollThread(LPVOID p) {
         cursor_poll(now);
         sel_poll(now);
         solo_poll(now);
+        sync_solo_poll(now);
+        sync_view_poll(now);
         uint64_t mixH = mix_ids_hash();
         int mixSteady = mixH == lastMixH;              // no track moved since the last pass
         lastMixH = mixH;
@@ -8860,6 +9081,7 @@ static DWORD WINAPI pollThread(LPVOID p) {
                 if (now - said > 10000) { said = now; logmsg("PARAM 0x%08x moves by itself (automation / modulation): not synced", s->id); }
                 continue;
             }
+            if (!sync_param_ok(s->id)) continue;            // kept on this FL (sync options): not sent, no lock
             Unit *pu = plug_param_unit(s->id, &unit, &a, &b) ? unit_ptr(unit, a, b) : NULL;
             if (pu && (pu->burst || plug_held_by_peer(unit, a, b))) {
                 // a preset-sized change (or someone is replacing this plugin's whole state right now): under
@@ -8959,7 +9181,7 @@ static void pend_put(uint32_t id, uint32_t v) {
 // Apply an inbound value (queued for the main thread). onlyIfDiff skips values
 // we already have (join state). Returns 1 if an apply was queued.
 static int route_inbound(uint32_t id, uint32_t v, int onlyIfDiff) {
-    if (id == MAIN_VOL_ID) return 0;                  // an older Pulp still sends its main volume
+    if (!sync_param_ok(id)) return 0;                 // the main volume unless that's on (sync options); kept tracks / channels
     if (auto_target(id) && fl_playing()) return 0;    // automated: while this FL plays, its own automation drives it
     if (!add_slot(id)) { pend_put(id, v); return 0; }
     Slot *s = slot_by_id(id);
@@ -9112,16 +9334,14 @@ static void leader_signal(const char *m) {
 #define DIGEST_NET_MS  15000
 #define QUIET_MS       5000         // no song op in or out this long: nothing is in flight
 #define DESYNC_MIN_MS  120000       // at most one such reload this often
-enum { DG_CH, DG_MX, DG_RT, DG_PAT, DG_PLT, DG_MARK, DG_TSIG, DG_PMARK, DG_NOTES, DG_CLIPS, DG_LINKS, DG_VOL, DG_N };
-static const char *const DG_TAG[DG_N] = { "channels", "mixer names", "routes", "patterns", "playlist tracks", "markers",
-                                          "time signature", "pattern markers", "notes", "clips", "automation links", "mixer volumes" };
 static volatile DWORD g_lastOpAt;          // last song op sent or received
 static uint32_t g_leaderDg[DG_N];          // the leader's last fingerprint (g_qLock), its arrangement, when it came
 static int      g_leaderArr;
 static volatile DWORD g_leaderDgAt;
 static int op_changes_song(const char *m) {
     static const char *const QUIET[] = { "\"kind\":\"cur\"", "\"kind\":\"alive\"", "\"kind\":\"focus\"", "\"kind\":\"saving\"", "\"kind\":\"sel\"",
-                                         "\"kind\":\"hello\"", "\"kind\":\"shared.", "\"kind\":\"digest\"", "\"kind\":\"state.req\"" };
+                                         "\"kind\":\"hello\"", "\"kind\":\"shared.", "\"kind\":\"digest\"", "\"kind\":\"state.req\"",
+                                         "\"kind\":\"sync.opts\"", "\"kind\":\"view\"", "\"kind\":\"solo\"" };
     int i;
     if (!strstr(m, "\"t\":\"op\"")) return 0;
     for (i = 0; i < (int)(sizeof(QUIET) / sizeof(QUIET[0])); i++) if (strstr(m, QUIET[i])) return 0;
@@ -9213,6 +9433,15 @@ static int digest_quiet(DWORD now) {
     // (input alone doesn't count: an edit not out yet makes one mismatch, and a reload takes two in a row)
     return g_netState == NET_ON && !g_projBusy && g_qh == g_qt && g_metaReady && now - g_lastOpAt >= QUIET_MS;
 }
+// Kept tracks / channels (sync options) make parts of the fingerprint differ: bit 1 mixer tracks, bit 2 channels. The
+// leader's digest says its own; a member leaves a part out while it or the leader keeps something of that kind.
+static volatile LONG g_leaderKeep;
+static volatile LONG g_leaderNch = -1;     // the leader's channel count (for the log)
+static int keep_bits(void) { return (g_nKeepMix ? 1 : 0) | (g_nKeepCh ? 2 : 0); }
+static int keep_skips(int k) {
+    int b = keep_bits() | (int)g_leaderKeep;
+    return ((b & 1) && (k == DG_MX || k == DG_RT || k == DG_VOL)) || ((b & 2) && k == DG_CH);
+}
 // Inbound fingerprint (recv thread; the leader's only).
 static void on_digest(const char *m) {
     const char *p = strstr(m, "\"d\":[");
@@ -9220,6 +9449,7 @@ static void on_digest(const char *m) {
     int k = 0, arr = -1;
     if (g_isLeader || !p) return;
     int_after(m, NULL, "\"arr\":", &arr);
+    { int kb = 0, nc = -1; int_after(m, NULL, "\"keep\":", &kb); InterlockedExchange(&g_leaderKeep, kb); int_after(m, NULL, "\"nch\":", &nc); InterlockedExchange(&g_leaderNch, nc); }
     for (p += 5; k < DG_N && *p && *p != ']'; k++) {
         char *e;
         d[k] = (uint32_t)strtoul(p, &e, 10);
@@ -9235,7 +9465,7 @@ static void on_digest(const char *m) {
 static void digest_tick(DWORD now) {
     static DWORD sentAt, resyncAt;
     static int miss[DG_N];
-    static unsigned reloaded, unfixable;       // parts the last reload was for / that a reload didn't fix
+    static unsigned reloaded, unfixable, pend; // parts the last reload was for / that a reload didn't fix / to confirm
     uint32_t d[DG_N], ld[DG_N];
     int arr = -1, larr, k, n = 0;
     char why[256];
@@ -9246,7 +9476,7 @@ static void digest_tick(DWORD now) {
         if (now - sentAt < DIGEST_NET_MS || !digest_quiet(now)) return;
         sentAt = now;
         digest_take(d, &arr);
-        o = sprintf_s(m, sizeof(m), "{\"t\":\"op\",\"op\":{\"kind\":\"digest\",\"arr\":%d,\"d\":[", arr);
+        { void **items; o = sprintf_s(m, sizeof(m), "{\"t\":\"op\",\"op\":{\"kind\":\"digest\",\"arr\":%d,\"keep\":%d,\"nch\":%d,\"d\":[", arr, keep_bits(), chan_list(&items)); }
         for (k = 0; k < DG_N; k++) o += sprintf_s(m + o, sizeof(m) - o, "%s%u", k ? "," : "", d[k]);
         sprintf_s(m + o, sizeof(m) - o, "]}}");
         ws_send(m);
@@ -9262,7 +9492,25 @@ static void digest_tick(DWORD now) {
     LeaveCriticalSection(&g_qLock);
     digest_take(d, &arr);
     why[0] = 0;
+    {   // what the last load of the leader's project showed (load_digest_check)
+        unsigned df = (unsigned)InterlockedExchange(&g_loadDiff, 0), sm = (unsigned)InterlockedExchange(&g_loadSame, 0);
+        if (df | sm) {
+            unfixable = (unfixable & ~(df | sm)) | (df & reloaded);     // (a reload for it didn't fix it: the valve)
+            pend = (pend & ~(df | sm)) | (df & ~reloaded);               // (else: the next check decides)
+            reloaded &= ~(df | sm);
+            for (k = 0; k < DG_N; k++) if ((df | sm) & (1u << k)) miss[k] = 0;
+        }
+    }
     for (k = 0; k < DG_N; k++) {
+        if (keep_skips(k)) continue;              // kept tracks / channels (here or the leader's) make these differ
+        if (pend & (1u << k)) {
+            pend &= ~(1u << k);
+            if (d[k] != ld[k] && d[k] == g_loadD[k] && ld[k] == g_loadL[k]) {
+                unfixable |= 1u << k;
+                logmsg("DESYNC %s: the same difference as right after loading the leader's project: FL's own doing, not reloaded for", DG_TAG[k]);
+                continue;
+            }
+        }
         if (d[k] == ld[k] || (k == DG_CLIPS && arr != larr)) {
             if (unfixable & (1u << k)) logmsg("DESYNC %s match the leader's again", DG_TAG[k]);
             miss[k] = 0; reloaded &= ~(1u << k); unfixable &= ~(1u << k);
@@ -9271,6 +9519,7 @@ static void digest_tick(DWORD now) {
         if (reloaded & (1u << k)) {               // still different right after the leader's project was loaded:
             reloaded &= ~(1u << k);               // FL itself makes them differ (it normalizes some things on load)
             unfixable |= 1u << k;
+            if (k == DG_CH) { void **items; logmsg("DESYNC channels: %d here, %ld at the leader", chan_list(&items), g_leaderNch); }
             logmsg("DESYNC %s still differ after loading the leader's project: a reload doesn't fix that, not reloading for it again", DG_TAG[k]);
         }
         if (unfixable & (1u << k)) continue;
@@ -9330,6 +9579,7 @@ static void on_hello(const char *m) {
     if (g_flOld) return;                                    // we're leaving (the host's FL is newer): that's the one message
     if (strstr(m, "\"ask\":1")) {
         hello_send(0);
+        if (g_isLeader) sync_opts_send();                   // someone joins: the session's sync options
         if (fl[0] && g_isLeader && fl_line_cmp(fl, g_flBuild) < 0) {   // they'll be told to update and leave: say so here, quietly
             peer_name(from, who, sizeof(who));
             sprintf_s(text, sizeof(text), "%s couldn't join: their FL Studio (%s) is older than yours (%S). Pulp asked them to update it.",
@@ -9367,6 +9617,227 @@ static void on_hello(const char *m) {
     sprintf_s(text, sizeof(text), "%s is on Pulp %s and you're on %s.\n\nEveryone in a session needs the same Pulp, or some "
               "changes won't reach everyone. Update to the newest one.", who, ver[0] ? ver : "(an old version)", PULP_VERSION);
     gui_push(GUI_ALERT, text);
+}
+
+// ---------------- sync options: the session part ----------------
+// (The checks every send and apply goes through are up top: so_on, keep_*, sync_param_ok.)
+// The leader's choices go out as {"kind":"sync.opts","mv":0|1,"solo":0|1,"view":0|1} when it leads, when they change
+// (pulp.ini sync_mv / sync_solo / sync_view: the panel) and when someone joins; members take them. Each person's
+// pulp.ini sync_skip_* turns one off for their own FL. Pulp's window gets "<we lead>\t<mv>\t<solo>\t<view>" (GUI_SYNC).
+static const char *const SO_KEY[SO_N] = { "mv", "solo", "view" };
+static const wchar_t *const SO_INI[SO_N] = { L"sync_mv", L"sync_solo", L"sync_view" };
+static const wchar_t *const SO_SKIP[SO_N] = { L"sync_skip_mv", L"sync_skip_solo", L"sync_skip_view" };
+static volatile LONG g_viewResend;
+static int ini_flag(const wchar_t *k) { wchar_t v[8]; pulpcfg_get(k, v, 8); return v[0] == L'1'; }
+static void sync_gui(void) {
+    char t[64];
+    sprintf_s(t, sizeof(t), "%d\t%ld\t%ld\t%ld", g_isLeader ? 1 : 0, g_soSess[SO_MV], g_soSess[SO_SOLO], g_soSess[SO_VIEW]);
+    gui_push(GUI_SYNC, t);
+}
+static void sync_opts_send(void) {
+    char m[160];
+    if (!g_isLeader || g_netState != NET_ON) return;
+    sprintf_s(m, sizeof(m), "{\"t\":\"op\",\"op\":{\"kind\":\"sync.opts\",\"mv\":%ld,\"solo\":%ld,\"view\":%ld}}",
+              g_soSess[SO_MV], g_soSess[SO_SOLO], g_soSess[SO_VIEW]);
+    ws_send(m);
+    InterlockedExchange(&g_viewResend, 1);                  // (followers get where we are)
+}
+// pulp.ini again (start, the panel): this FL's skips; while we lead, the session's choices are ours.
+static void sync_opts_read(void) {
+    int k;
+    for (k = 0; k < SO_N; k++) {
+        InterlockedExchange(&g_soSkip[k], ini_flag(SO_SKIP[k]));
+        if (g_isLeader) InterlockedExchange(&g_soSess[k], ini_flag(SO_INI[k]));
+    }
+    logmsg("SYNC options: main volume %s, solo %s, pattern / arrangement %s",
+           so_on(SO_MV) ? "synced" : "each person's own", so_on(SO_SOLO) ? "synced" : "each person's own",
+           so_on(SO_VIEW) ? "follows the leader" : "each person's own");
+    sync_opts_send();
+    sync_gui();
+}
+// Welcome (force) / presence: a new leader's choices are its own; a member's wait for the leader's sync.opts.
+static void sync_opts_role(int force) {
+    static int was = -1;
+    int k;
+    if (!force && g_isLeader == was) return;
+    was = g_isLeader;
+    if (g_isLeader) { sync_opts_read(); return; }
+    for (k = 0; k < SO_N; k++) InterlockedExchange(&g_soSess[k], 0);
+    sync_gui();
+}
+static void on_sync_opts(const char *m) {               // recv thread: the leader's choices
+    int k, v, changed = 0;
+    char key[16];
+    if (g_isLeader) return;
+    for (k = 0; k < SO_N; k++) {
+        sprintf_s(key, sizeof(key), "\"%s\":", SO_KEY[k]);
+        if (int_after(m, NULL, key, &v) && (LONG)(v != 0) != g_soSess[k]) { InterlockedExchange(&g_soSess[k], v != 0); changed = 1; }
+    }
+    if (changed) logmsg("SYNC the session's options: main volume %s, solo %s, pattern / arrangement %s",
+                        g_soSess[SO_MV] ? "on" : "off", g_soSess[SO_SOLO] ? "on" : "off", g_soSess[SO_VIEW] ? "on" : "off");
+    sync_gui();
+}
+
+// Follow the leader's pattern and arrangement ("view"): {"kind":"view","pat":P,"arr":A} from the leader when
+// either changes (and when someone joins or the option comes on); a member that has it on moves there.
+static void sync_view_poll(DWORD now) {                 // poll thread
+    static DWORD last;
+    static int sp = -1, sa = -1;
+    int p, a;
+    char m[96];
+    if (!g_isLeader || !g_soSess[SO_VIEW] || g_netState != NET_ON || now - last < 250) return;
+    last = now;
+    p = cur_pat(); a = cur_arr();
+    if (p == sp && a == sa && !InterlockedExchange(&g_viewResend, 0)) return;
+    sp = p; sa = a;
+    sprintf_s(m, sizeof(m), "{\"t\":\"op\",\"op\":{\"kind\":\"view\",\"pat\":%d,\"arr\":%d}}", p, a);
+    ws_send(m);
+}
+static void do_view(const QItem *it) {                  // main thread: arrangement it->a, pattern it->b
+    int n = arr_count();
+    __try {
+        if (it->a >= 0 && it->a < n && it->a != cur_arr()) ((void (*)(int))(g_flBase + (SETARR_VA - IMG_BASE)))(it->a);
+        if (it->b >= 1 && it->b < MAX_PAT && it->b != cur_pat()) ((void (*)(int))(g_flBase + (PATSELECT_VA - IMG_BASE)))(it->b);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("VIEW following the leader faulted"); }
+}
+
+// Solo for everyone who has it on ("solo"): {"kind":"solo","mix":T,"ch":C} (-1 = none) when the mixer's soloed track or
+// the channel rack's soloed channel changes here. The others solo the same with FL's own functions, and their usual
+// solo handling keeps everyone's shared mutes, as for a solo of their own. A solo just applied isn't sent back.
+#define MIXSOLO_VA FLVA(MIXSOLO)          // SoloTrack(track, on 1 / off 0, 2: the mixer's own click)
+typedef void (*mixsolo_t)(int track, int on, int how);
+static volatile DWORD g_soloApplyAt;
+static int mix_solo_target(void) {
+    int t, n = mix_count();
+    __try { for (t = 0; t < n; t++) if (mix_rec(t)[MIX_SOLO]) return t; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return -1;
+}
+static int ch_solo_target(void) {
+    void **items;
+    int n = chan_list(&items), i;
+    if (!g_chSolo || !items) return -1;
+    __try { for (i = 0; i < n; i++) if (!((char *)items[i])[CH_SOLOSKIP] && ((char *)items[i])[CH_ON]) return i; }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return -1;
+}
+static void sync_solo_poll(DWORD now) {                 // poll thread
+    static DWORD last;
+    static int sm = -2, sc = -2;
+    int m, c;
+    char op[96];
+    if (now - last < 150) return;
+    last = now;
+    m = mix_solo_target(); c = ch_solo_target();
+    if (m == sm && c == sc) return;
+    sm = m; sc = c;
+    if (!so_on(SO_SOLO) || g_netState != NET_ON || now - g_soloApplyAt < 800) return;   // off, or our apply's echo
+    sprintf_s(op, sizeof(op), "{\"t\":\"op\",\"op\":{\"kind\":\"solo\",\"mix\":%d,\"ch\":%d}}", m, c);
+    ws_send(op);
+    logmsg("SOLO sent: mixer track %d, channel %d (sync options: solo is synced)", m, c);
+}
+static void do_solo(const QItem *it) {                  // main thread: mixer track it->a, channel it->b (-1 none)
+    int m = mix_solo_target(), c = ch_solo_target();
+    g_soloApplyAt = GetTickCount();
+    __try {
+        if (it->a != m) {
+            if (it->a < 0) { if (m >= 0) ((mixsolo_t)(g_flBase + (MIXSOLO_VA - IMG_BASE)))(m, 0, 2); }
+            else if (it->a < mix_count()) ((mixsolo_t)(g_flBase + (MIXSOLO_VA - IMG_BASE)))(it->a, 1, 2);
+        }
+        if (it->b != c && g_chsoloOrig) {
+            void *o = chan_at(it->b >= 0 ? it->b : c);
+            if (o) chsolo_detour(o, 0);                     // (our detour: g_chSolo follows)
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("SOLO applying someone's solo faulted"); }
+    g_soloApplyAt = GetTickCount();
+    logmsg("SOLO someone soloed mixer track %d, channel %d: the same here", it->a, it->b);
+}
+
+// The tracks / channels kept on this FL, for Pulp's window (GUI_ITEMS): "m\t<track>\t<kept 0/1>\t<name>" per mixer
+// track (not FL's last, "Current"), "c\t<channel>\t<kept>\t<name>" per channel. GUI_KEEP sets one: "m|c\t<i>\t<0/1>".
+// Their names find them again after a project load (keep_rebind); an unnamed one keeps its number.
+static char g_keepMixName[KEEP_MAX][96], g_keepChName[KEEP_MAX][96];
+static int g_keepMixAt[KEEP_MAX], g_keepChAt[KEEP_MAX];
+static void name_line(const wchar_t *w, char *out, int cap) {
+    int i;
+    out[0] = 0;
+    if (w && ustr_len(w)) { int k = WideCharToMultiByte(CP_UTF8, 0, w, ustr_len(w), out, cap - 1, NULL, NULL); out[k > 0 ? k : 0] = 0; }
+    for (i = 0; out[i]; i++) if (out[i] == '\t' || out[i] == '\n' || out[i] == '\r') out[i] = ' ';
+}
+static void unit_name_of(int kind, int i, char *out, int cap) {          // ('m' / 'c') -> its name, "" if none
+    out[0] = 0;
+    __try {
+        if (kind == 'm') name_line(*(wchar_t **)(mix_rec(i) + MIX_NAME), out, cap);
+        else { char *c = chan_at(i); if (c) name_line(*(wchar_t **)(c + CH_NAME), out, cap); }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; }
+}
+static void keep_gui(void) {
+    size_t cap = 256 * 1024, o = 0;
+    char *b = (char *)malloc(cap), nm[96];
+    void **items;
+    int t, n = mix_count(), i, nc = chan_list(&items);
+    if (!b) return;
+    b[0] = 0;
+    for (t = 0; t < n - 1 && t < MAX_MIX && o < cap - 256; t++) {
+        unit_name_of('m', t, nm, sizeof(nm));
+        if (!nm[0]) sprintf_s(nm, sizeof(nm), t ? "Insert %d" : "Master", t);
+        o += sprintf_s(b + o, cap - o, "m\t%d\t%d\t%s\n", t, keep_mix(t), nm);
+    }
+    for (i = 0; items && i < nc && i < MAX_CH && o < cap - 256; i++) {
+        unit_name_of('c', i, nm, sizeof(nm));
+        o += sprintf_s(b + o, cap - o, "c\t%d\t%d\t%s\n", i, keep_ch(i), nm[0] ? nm : "(no name)");
+    }
+    gui_push(GUI_ITEMS, b);
+    free(b);
+}
+static void keep_put(int kind, int i, int on) {        // main thread
+    void **set = kind == 'm' ? g_keepMix : g_keepCh;
+    char (*names)[96] = kind == 'm' ? g_keepMixName : g_keepChName;
+    int *at = kind == 'm' ? g_keepMixAt : g_keepChAt;
+    volatile LONG *n = kind == 'm' ? &g_nKeepMix : &g_nKeepCh;
+    void *id = kind == 'm' ? mix_tid(i) : chan_at(i);
+    LONG j;
+    if (!id) return;
+    for (j = 0; j < *n && set[j] != id; j++) {}
+    if (on && j == *n && *n < KEEP_MAX) {
+        set[j] = id; at[j] = i; unit_name_of(kind, i, names[j], sizeof(names[0]));
+        InterlockedIncrement(n);
+    } else if (!on && j < *n) {
+        LONG last = *n - 1;
+        set[j] = set[last]; at[j] = at[last]; memcpy(names[j], names[last], sizeof(names[0]));
+        InterlockedDecrement(n);
+    } else return;
+    logmsg("KEEP %s %d %s", kind == 'm' ? "mixer track" : "channel", i,
+           on ? "kept on this FL only: not sent, the others' changes to it not applied" : "synced again");
+    // what it has here is this FL's own: the leader's project makes it everyone's again (the safety net would, later)
+    if (!on && g_netState == NET_ON) { g_resyncAt = 0; resync("a track or channel kept on this FL is synced again"); }
+}
+static void keep_set(const char *t) {                  // main thread (Pulp's window)
+    int i = -1, on = 0;
+    if ((t[0] != 'm' && t[0] != 'c') || sscanf_s(t + 1, "\t%d\t%d", &i, &on) != 2) return;
+    keep_put(t[0], i, on);
+}
+// After a project load (proj_rebaseline): the kept ones again, by name (or number), in the new objects.
+static void keep_rebind(void) {
+    int k, i, n;
+    char nm[96];
+    for (k = 0; k < 2; k++) {
+        int kind = k ? 'c' : 'm';
+        void **set = k ? g_keepCh : g_keepMix;
+        char (*names)[96] = k ? g_keepChName : g_keepMixName;
+        int *at = k ? g_keepChAt : g_keepMixAt, count = (int)(k ? g_nKeepCh : g_nKeepMix), j, kept = 0;
+        void **items;
+        n = k ? chan_list(&items) : mix_count() - 1;
+        for (j = 0; j < count; j++) {
+            int found = -1;
+            for (i = 0; names[j][0] && i < n && found < 0; i++) { unit_name_of(kind, i, nm, sizeof(nm)); if (!strcmp(nm, names[j])) found = i; }
+            if (found < 0 && !names[j][0] && at[j] < n) found = at[j];
+            if (found < 0) continue;
+            set[kept] = k ? chan_at(found) : mix_tid(found); at[kept] = found; memmove(names[kept], names[j], sizeof(names[0]));
+            if (set[kept]) kept++;
+        }
+        InterlockedExchange(k ? &g_nKeepCh : &g_nKeepMix, kept);
+        if (count) logmsg("KEEP after the project load: %d of %d %s found again", kept, count, k ? "channels" : "mixer tracks");
+    }
 }
 
 // ---- host controls: sync-only, the people list (give host / kick: the presence / error handlers below) ----
@@ -9490,6 +9961,7 @@ static void handle_msg_body(const char *m) {    uint32_t id, v;
     }
     if (strstr(m, "\"t\":\"op\"") && (strstr(m, "\"kind\":\"alive\"") || strstr(m, "\"kind\":\"saving\""))) { leader_signal(m); return; }
     if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"hello\"")) { on_hello(m); return; }
+    if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"sync.opts\"")) { on_sync_opts(m); return; }
     if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"digest\"")) { on_digest(m); return; }
     if (strstr(m, "\"t\":\"op\"") && (strstr(m, "\"kind\":\"shared.files\"") || strstr(m, "\"kind\":\"shared.need\""))) {
         sh_inbox(m);                                     // not held during a project load: nothing of the song in it
@@ -9530,6 +10002,12 @@ static void handle_msg_body(const char *m) {    uint32_t id, v;
         enqueue(&q);
     } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"pat.op\"")) {
         on_pat_op(m);
+    } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"view\"")) {   // the leader's pattern / arrangement
+        if (!g_isLeader && so_on(SO_VIEW) && int_after(m, NULL, "\"arr\":", &a) && int_after(m, NULL, "\"pat\":", &b))
+            enqueue_unit(T_VIEW, 0, a, b, 0, NULL);
+    } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"solo\"")) {   // someone's solo (sync options)
+        if (so_on(SO_SOLO) && int_after(m, NULL, "\"mix\":", &a) && int_after(m, NULL, "\"ch\":", &b))
+            enqueue_unit(T_SOLO, 0, a, b, 0, NULL);
     } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"focus\"")) {
         on_focus(m);
     } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"cur\"")) {
@@ -9570,6 +10048,7 @@ static void handle_msg_body(const char *m) {    uint32_t id, v;
         // our own role is the first "role" field; later ones belong to the peers list
         const char *r = strstr(m, "\"role\":\"");
         g_isLeader = r && strncmp(r + 8, "leader", 6) == 0;
+        sync_opts_role(1);                                  // (a leader's sync options are its own)
         if (!g_isLeader) { int k; for (k = 0; k < SC_N; k++) InterlockedExchange(&g_sc[k], -1); }   // until the leader's project says
         InterlockedExchange(&g_notesMerge, strstr(m, "\"notes\":\"merge\"") != NULL);   // (older servers: locks)
         notes_merge_reseed_all();
@@ -9671,6 +10150,7 @@ static void handle_msg_body(const char *m) {    uint32_t id, v;
             }
         }
         g_isLeader = lead;
+        sync_opts_role(0);
         on_peers(m);
         net_show_connected(m);
     } else if (strstr(m, "\"t\":\"error\"")) {
@@ -12947,6 +13427,7 @@ static DWORD WINAPI engineMain(LPVOID p) {
         backup_setting();
         g_logDetailed = pulpcfg_log_detailed();
         g_showCursors = pulpcfg_show_cursors();
+        sync_opts_read();
         logmsg("I am %s (%s); not connected until Pulp's window connects%s", g_myName, g_myId, g_logDetailed ? " (detailed log)" : "");
 
         // pulp.exe's Join / Host (and tests): connect right away. UTF-8, like the Connect dialog.

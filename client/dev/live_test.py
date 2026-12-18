@@ -9,6 +9,7 @@ from mk import *
 
 sys.stdout.reconfigure(errors='replace')                     # project names the console can't show
 a, b = probe(A), probe(B)
+c = probe(C) if C else None                                     # a third FL (trio.ps1); the three-people tests need it
 ok = fail = 0
 
 # Pulp only syncs what someone does: a param that moves with nobody at the keyboard is FL's own
@@ -19,7 +20,7 @@ def _user():
     import ctypes
     while True:
         if quiet['on']: time.sleep(0.2); continue
-        for w in fl.windows((A, B)):
+        for w in fl.windows((A, B) + ((C,) if C else ())):
             if w[2] == 'TFruityLoopsMainForm': ctypes.windll.user32.PostMessageW(w[1], 0x0101, 0x87, 0xC0000001)
         time.sleep(0.5)
 threading.Thread(target=_user, daemon=True).start()
@@ -567,7 +568,7 @@ def sf2_in(p, ch, tag):                                  # (path, bytes) of the 
     return f, (open(f, 'rb').read() if f and os.path.exists(f) else None)
 def t_sf2():
     if not os.path.exists(SF2_FST): print('   (no %s: SF2 test skipped)' % SF2_FST); return
-    folder = os.path.join(os.environ['USERPROFILE'], 'Documents', 'Pulp live test soundfonts')
+    folder = os.path.join(TMP, 'Pulp live test soundfonts')     # (a user folder, not the shared one: B must download it)
     os.makedirs(folder, exist_ok=True)
     for k, name in enumerate(('Strings A.sf2', 'Strings B.sf2')):
         sf2 = os.path.join(folder, name)
@@ -1656,6 +1657,118 @@ def t_merge():
     add(a, pat, 384, 40); add(b, pat, 480, 41)
     check('...and merges again', lambda: keys(a, pat), lambda: keys(b, pat), wait=8)
     check('...both notes are there', lambda: [40 in keys(a, pat), 41 in keys(a, pat)], lambda: [True, True], wait=0)
+
+# ---- three people (trio.ps1: A leads, B and C join) ----
+# The FLs on this PC share pulp.ini: ini_for writes it, has one FL read it again (GUI_SETTINGS), and puts it back.
+INI = os.path.join(os.environ['APPDATA'], 'Pulp', 'pulp.ini')
+GUI_SETTINGS, GUI_KEEP = 6, 13
+def ini_for(pid, **kv):
+    import ctypes
+    saved = open(INI, 'rb').read()
+    try:
+        for k, v in kv.items(): ctypes.windll.kernel32.WritePrivateProfileStringW('Pulp', k, v, INI)
+        engine_cmd(pid, GUI_SETTINGS); time.sleep(0.7)
+    finally: open(INI, 'wb').write(saved)
+def need_c():
+    if c: return True
+    print('   (no third FL, trio.ps1: skipped)'); return False
+def cur_pattern(p): return p.d(p.g(V(p, 'CURPAT')))
+def empty_slot(*ps): return next((t, s) for t in range(2, 30) for s in range(10) if not any(has_plug(p, t, s) for p in ps))
+
+# Sync options: the leader's choices go to everyone; one person can turn one off for their own FL.
+def t_sync_opts():
+    if not need_c(): return
+    MV = 0x40000000
+    pos = os.path.getsize(LOG)
+    ini_for(A, sync_mv='1', sync_view='1')
+    check("sync options: B and C take the leader's", lambda: [logged(pos, p, "SYNC the session's options: main volume on", 5) for p in (B, C)], lambda: [True, True], wait=0)
+    v = (rec_get(b, MV) + 2345) % 12800; rec_set(b, MV, v)
+    check('main volume synced: B -> A, C', lambda: (rec_get(a, MV), rec_get(c, MV)), lambda: (v, v), wait=4)
+    check('follow the leader: B and C on its pattern', lambda: (cur_pattern(b), cur_pattern(c)), lambda: (cur_pattern(a),) * 2, wait=4)
+    ini_for(C, sync_skip_mv='1', sync_skip_view='1')
+    cv, cp = rec_get(c, MV), cur_pattern(c)
+    v = (rec_get(a, MV) + 1111) % 12800; rec_set(a, MV, v)
+    want = 7 if cur_pattern(a) != 7 else 8
+    a.call(V(a, 'PATSELECT'), want)
+    check('C turned both off: A -> B', lambda: (rec_get(b, MV), cur_pattern(b)), lambda: (v, want), wait=4)
+    check("...C keeps its own", lambda: (rec_get(c, MV), cur_pattern(c)), lambda: (cv, cp), wait=0)
+    rec_set(c, MV, (cv + 777) % 12800); time.sleep(2.5)
+    check("...and C's doesn't go out", lambda: (rec_get(a, MV), rec_get(b, MV)), lambda: (v, v), wait=0)
+    ini_for(C); ini_for(A)                                      # (back to the defaults: off)
+    v2 = (rec_get(a, MV) + 999) % 12800; rec_set(a, MV, v2); time.sleep(2.5)
+    check('off again: the main volume is each person\'s own', lambda: rec_get(b, MV), lambda: v, wait=0)
+
+# Solo for everyone who has it on: the same track (or channel) soloed everywhere, the shared mutes untouched.
+def t_solo_sync():
+    if not need_c(): return
+    ini_for(A, sync_solo='1'); time.sleep(1)
+    before = mutes(a)
+    b.call(F(b, SOLO), 3, 1, 2)
+    check('solo synced: A and C solo track 3', lambda: (mixb(a, 3, 0x1a), mixb(c, 3, 0x1a)), lambda: (1, 1), wait=5)
+    b.call(F(b, SOLO), 3, 0, 2)
+    check('...unsolo everywhere', lambda: (mixb(a, 3, 0x1a), mixb(c, 3, 0x1a)), lambda: (0, 0), wait=5)
+    check('...the shared mutes as they were', lambda: (mutes(a), mutes(c)), lambda: (before, before), wait=5)
+    while len(chans(a)) < 3: add_named(a, len(chans(a)), 'solo %d' % len(chans(a))); time.sleep(2)
+    check('(three channels everywhere)', lambda: (len(chans(b)), len(chans(c))), lambda: (len(chans(a)),) * 2, wait=8)
+    for p in (a, b, c):                                         # (mute button ids, as the rack gives them: t_chan_solo)
+        for k, o in enumerate(chans(p)): p.w(p.q(o + CH(p, 0x7bc)) + 24, struct.pack('<I', k << 16 | 7))
+    b.call(F(b, CHSOLO), chans(b)[1], 0)
+    check('channel rack solo synced', lambda: (chon(a), chon(c)), lambda: (chon(b), chon(b)), wait=5)
+    b.call(F(b, CHSOLO), chans(b)[1], 0)
+    check('...unsolo everywhere', lambda: (chon(a), chon(c)), lambda: (chon(b), chon(b)), wait=6)
+    ini_for(A); time.sleep(1)
+    a.call(F(a, SOLO), 3, 1, 2); time.sleep(2.5)
+    check("solo off again: B and C don't follow", lambda: (mixb(b, 3, 0x1a), mixb(c, 3, 0x1a)), lambda: (0, 0), wait=0)
+    a.call(F(a, SOLO), 3, 0, 2); time.sleep(2)
+
+# A mixer track kept on B only: nothing of it goes out or comes in there, and the safety net leaves it alone.
+def t_keep_local():
+    if not need_c(): return
+    t = 5; i = mix_id(t, 0x1fc0)
+    engine_cmd(B, GUI_KEEP, 'm\t%d\t1' % t); time.sleep(1)
+    pos = os.path.getsize(LOG)
+    bv = rec_get(b, i)
+    v = (rec_get(a, i) + 1500) % 12800; rec_set(a, i, v)
+    check("kept on B: A's change reaches C", lambda: rec_get(c, i), lambda: v, wait=4)
+    check("...not B", lambda: rec_get(b, i), lambda: bv, wait=0)
+    rec_set(b, i, (bv + 900) % 12800); time.sleep(2.5)
+    check("...B's own stays on B", lambda: (rec_get(a, i), rec_get(c, i)), lambda: (v, v), wait=0)
+    time.sleep(33)                                              # two of the safety net's rounds
+    check("...and B isn't reloaded for it", lambda: logged(pos, B, 'PROJECT received'), lambda: False, wait=0)
+    pos = os.path.getsize(LOG)
+    engine_cmd(B, GUI_KEEP, 'm\t%d\t0' % t)
+    check('unkept: B loads the session\'s project', lambda: logged(pos, B, 'PROJECT settled', 40), lambda: True, wait=0)
+    check('...and matches again', lambda: rec_get(b, i), lambda: rec_get(a, i), wait=4)
+    v = (rec_get(a, i) + 700) % 12800; rec_set(a, i, v)
+    check("...and gets A's changes", lambda: rec_get(b, i), lambda: v, wait=4)
+
+# A plugin edit on B that hasn't gone out yet when B reloads the leader's project: B keeps it and everyone gets it.
+def t_carry():
+    if not need_c(): return
+    t, s = empty_slot(a, b, c)
+    pos = os.path.getsize(LOG)
+    b.call(V(b, 'LOADPRESET'), b.mkstr(FD3_FST), 48, fx_slot(b, t, s), 0)
+    engine_cmd(B, GUI_RESYNC)                                   # at once: before B's state check sends it
+    check('carry: B reloads the leader\'s project', lambda: logged(pos, B, 'PROJECT settled', 40), lambda: True, wait=0)
+    check('...B still has its new plugin', lambda: has_plug(b, t, s), lambda: 1, wait=10)
+    check('...and so do A and C', lambda: (has_plug(a, t, s), has_plug(c, t, s)), lambda: (1, 1), wait=15)
+    check('...the same state on all three', lambda: (plug_state(a, t, s, 'a'), plug_state(c, t, s, 'c')), lambda: (plug_state(b, t, s, 'b'),) * 2, wait=6)
+    print('   (B: %s)' % ('its state put back after the load' if logged(pos, B, 'our state put back') else 'it went out before the load'))
+
+# Three people: C joins again. Only C loads; A and B keep what they are doing (B's plugin edit then isn't lost), and
+# C's safety net doesn't reload it straight after the join.
+def t_three_join():
+    if not need_c(): return
+    t, s = empty_slot(a, b, c)
+    pos = os.path.getsize(LOG)
+    engine_cmd(C, 4); time.sleep(2)
+    b.call(V(b, 'LOADPRESET'), b.mkstr(FD3_FST), 48, fx_slot(b, t, s), 0)
+    engine_cmd(C, 3, URL + '\n\nC')
+    check('3 people: C rejoins and loads the project', lambda: logged(pos, C, 'PROJECT settled', 60), lambda: True, wait=0)
+    check("...A and B don't reload", lambda: (logged(pos, A, 'PROJECT received'), logged(pos, B, 'PROJECT received')), lambda: (False, False), wait=0)
+    check("...B's new plugin reaches A and C", lambda: (has_plug(a, t, s), has_plug(c, t, s)), lambda: (1, 1), wait=15)
+    time.sleep(35)
+    check("...C isn't reloaded after joining", lambda: logged(pos, C, 'twice in a row'), lambda: False, wait=0)
 
 if __name__ == '__main__':
     T = {k[2:]: v for k, v in list(globals().items()) if k.startswith('t_')}

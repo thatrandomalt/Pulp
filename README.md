@@ -50,7 +50,7 @@ sell it, as long as you credit both Pulp and fckwader's flim (see [License](#lic
 | Channel volume / pan / on-off / mixer routing, filter, pitch, portamento, gate, swing, time offset, delay and arp settings | Samples inside plugins that store them compressed or encrypted (Kontakt, ...) |
 | Every plugin parameter (generators and effects, FL's own and third-party VSTs) | |
 | Full plugin state (presets, wavetables, samples loaded inside a VST, ...), checked as soon as you stop working in the plugin's window | |
-| Tempo, swing and main pitch (the main volume is each person's own) | |
+| Tempo, swing and main pitch (the main volume is each person's own, unless the session turns it on: [Sync options](#sync-options)) | |
 | Mixer volume / pan / stereo separation / mute / built-in EQ; each effect slot's on/off and mix level | |
 | Mixer track names, colors and routing (sends on/off and send levels) | |
 | Inserting, deleting, trimming and moving mixer tracks (routing and automation follow the track); moving an effect up or down in a track (its effects reload on the other side) | |
@@ -80,7 +80,7 @@ of a plugin has its own lock, so two people can turn different knobs of one synt
 change (many knobs at once) or loading the plugin's whole state locks the plugin as a whole. Locks are
 released shortly after you stop: about 0.6 s for a knob, 2 s for notes or a playlist track, and for a
 whole plugin **10 s** by default. Each person sets their own plugin time (1–10 s, *Keep a plugin I change locked to
-me for … s* in Pulp's window): it is how long a plugin you're working on stays yours after your last change.
+me for … s* in **Sync options...**): it is how long a plugin you're working on stays yours after your last change.
 **Lock or Merge for notes:** whoever hosts, or creates a [room](#rooms), picks what happens when two people
 edit the same instrument in the same pattern at once. **Lock** is the default: one person at a time, as above.
 With **Merge**, there's no lock on notes and both people's edits are kept. If you both drag the same note at
@@ -92,7 +92,13 @@ two people add or delete channels at the very same moment), Pulp notices and rel
 project for everyone instead of letting edits land on the wrong channels. As a safety net, whenever
 nobody has changed anything for a few seconds, each FL compares a fingerprint of the song (names,
 routing, notes, clips, automation links, mixer levels) with the leader's. One that differs twice in a
-row reloads the leader's project, at most every 2 minutes.
+row reloads the leader's project, at most every 2 minutes. What differs right after a project was loaded
+is FL's own doing (it tidies some things up when it opens a song), so that alone never reloads it again.
+**A reload keeps your plugin changes:** a plugin's state goes out once you stop working in it, so a change
+of yours may not have reached the leader when your FL loads the leader's project again. Pulp keeps it
+across the load, puts it back into the same plugin and sends it to everyone (unless someone else is
+editing that plugin right then: theirs stays). Only someone joining loads the project: the others keep
+working.
 
 **What isn't an edit:** values that move by themselves (automation playing back, a Patcher preset's
 own modulation, controllers linked inside FL) happen the same way on every PC, so Pulp only syncs a
@@ -110,7 +116,22 @@ when you unsolo, your tracks get back the mutes everyone shares, including any s
 you were soloing. (A mute reaches the others about 0.4 s after you click it: a solo click mutes a track
 just before it solos, and that mute must not go out.) A song saved while soloed opens soloed only for whoever opens it; the others get it
 with every track on, which is what the solo leaves when it ends. Soloing a channel in the channel rack is
-yours the same way. The main volume knob is yours too.
+yours the same way. The main volume knob is yours too. (Both can be shared: [Sync options](#sync-options).)
+
+### Sync options
+**Sync options...** in Pulp's window has everything about what syncs:
+- **Also sync:** *Main volume*, *Solo* (mixer tracks and the channel rack) and *Follow the leader's pattern
+  and arrangement* are off unless the session turns them on. The **Session** column is the leader's choice
+  and goes to everyone (while you lead, you set it; it's also what you'll give everyone when you lead a
+  session). Untick **On my FL** to keep one to yourself anyway.
+- **Keep on this FL only:** tick mixer tracks or channels that should stay yours, say a reference track or
+  your own monitoring insert. Nothing about them goes out (knobs, mute, name, color, routing, their
+  plugins) and the others' changes to them aren't applied on your FL. The others keep syncing them among
+  themselves. Unticking one loads the session's project again, so it matches everyone's. The list is for
+  this FL session; after a project load a ticked track or channel is found again by its name. (If your FL
+  loads the leader's project again while one is ticked, its plugins stay yours; its knobs and name become
+  the leader's.)
+- *Keep a plugin I change locked to me for … s* (see Locks above).
 
 **Staying out of your way:** someone else's plugin changes load without opening the plugin's window,
 and they wait while you're in the middle of something (holding a mouse button, a menu or dialog of a
@@ -129,7 +150,7 @@ their arrow's colour (in the same pattern or arrangement, up to 256 each).
 **What others just changed glows in their colour** and fades out over 1.5 seconds: notes in the piano roll, clips
 in the playlist, and for a knob, the window it's in (the plugin's window if it's open, otherwise the channel rack
 or the mixer). Arrows, outlines and glows can't be clicked and never get in your way. To hide them, untick
-**Show cursors** in Pulp's window.
+*Show the others' mouse cursors in FL* in Pulp's **Settings...**.
 
 ---
 
@@ -182,14 +203,15 @@ People in one session can have different FL versions. The host's (session leader
 4. Pulp's window stays open next to FL. Its **Session** panel shows the status, green once connected
    (`Connected to 203.0.113.7:8080 · member · 2 people · Alex: Mixer`), and a log of what happened:
    people joining, the project arriving and being zipped, samples uploading and downloading. You can
-   select and copy from the log. **Detailed log** adds every change sent and received, and every 30 s a
+   select and copy from the log. **Detailed log** (in **Settings...**) adds every change sent and received, and every 30 s a
    summary of the song (two people's summaries differ where their songs do). **Export log...** saves
    what a bug report needs as one zip. **Resync from host...** (after a warning) loads the session
-   leader's project again if your song seems out of step; changes of yours that haven't reached the
-   others yet may be lost. Clicked by the leader, it sends everyone the leader's project.
+   leader's project again if your song seems out of step (your plugin changes that haven't reached the
+   others yet are kept, as above; other changes of yours from the last second or so may be lost). Clicked
+   by the leader, it sends everyone the leader's project. **Sync options...** is next to it.
 5. Make music together. While FL runs, the **Join** button is **Disconnect** / **Connect**. You can close
    Pulp's window (FL keeps going) and open it again later: it finds your FL. *Open FL without
-   connecting* starts FL offline. With **Attach to FL automatically** unticked (top of the window),
+   connecting* starts FL offline. With **Attach to FL automatically** unticked (**Settings...**),
    Pulp doesn't take a running FL by itself: **Join** lists the FL Studio processes that are running
    (and whether Pulp is in them already) plus *Open a new FL Studio*, and uses the one you pick.
 6. When you're done using Pulp, restart FL Studio before working on your own: Pulp stays loaded in it
@@ -199,8 +221,8 @@ People in one session can have different FL versions. The host's (session leader
 ### Hosting
 The host is built into `pulp.exe`, nothing else to install. What to give the others:
 - **Same network:** the address Pulp shows, e.g. `ws://192.168.1.20:8080`.
-- **Over the internet:** tick *Open the port on my router automatically (UPnP)* (works if your router
-  allows UPnP), or forward the TCP port to this PC in your router, and give them
+- **Over the internet:** leave *Open the port on my router automatically (UPnP)* ticked in **Host
+  options...** (works if your router allows UPnP), or forward the TCP port to this PC in your router, and give them
   `ws://<your-public-IP>:8080`. If the address Pulp shows is already public (not `192.168.…`, `10.…`
   or `172.16–31.…`), nothing needs forwarding.
 - **Tailscale (or another VPN) on both machines:** give them `ws://<this PC's Tailscale IP>:8080`, e.g.
@@ -209,7 +231,8 @@ The host is built into `pulp.exe`, nothing else to install. What to give the oth
   networks too if your connection is marked public.
 - The hosting PC's window can manage the people in the session (see [Host controls](#host-controls)).
   If this PC only hosts (*Also open FL on this PC and join* unticked), tick *Let the session leader use
-  the people controls too* to let the leader do it from their own Pulp window as well.
+  the people controls too* in **Host options...** to let the leader do it from their own Pulp window as well.
+- **Host options...** also has *Max people* and whether notes lock or merge (below).
 
 ### Dedicated server
 For a server that runs without anyone's FL (an always-on PC or a cloud machine), use the Node.js
@@ -256,14 +279,14 @@ leaves the session you're in, even if the new room then refuses you (a wrong pas
   server). The **first person to connect is the leader**: their FL holds the
   project that people who join get. (The leader doesn't have to be the PC that hosts the server.)
 - Each song has **its own folder** in your projects folder (`Documents\Pulp\Projects\` unless you pick
-  another with **Change...** in Pulp's window; **Projects folder** opens it): `Projects\MySong\` holds
+  another with **Change projects folder...** in Pulp's **Settings...**; **Projects folder** opens it): `Projects\MySong\` holds
   the session copies (`MySong_pulp_1012_2130.flp`), the samples you received for it, a zip of each copy
   and `Backups\`.
 - Anyone who joins later is a **member** and gets the leader's current project with every sample it uses,
   stored in that song's folder; FL opens it by itself. Once the samples have arrived, it's also zipped
   to `MySong_pulp_1012_2130.zip` next to it: a portable copy of the project as it was when you joined.
   Samples added later in the session go into the same folder, and **Ctrl+S** saves your copy there.
-- **Song name:** if you lead with a new, untitled project, type a name in *Song name* in Pulp's window and
+- **Song name:** if you lead with a new, untitled project, type a name in *Name for a new song* in Pulp's **Settings...** and
   Pulp saves the project as `Projects\<name>\<name>.flp` (FL's title and Ctrl+S use it), so the folder
   and everyone's copies get that name instead of "untitled".
 - When the leader opens another project, it is sent to everyone. Your original `.flp` files are never
@@ -283,9 +306,10 @@ leaves the session you're in, even if the new room then refuses you (a wrong pas
 
 ### Host controls
 *People in the session* in Pulp's window lists everyone (the leader, who is sync-only, who was removed).
-The PC hosting with Pulp's built-in server can use its buttons on anyone. The session leader can use them
-too when the host allows it (*Let the session leader use the people controls too*, only when the hosting
-PC doesn't join itself), and always on a [dedicated server](#dedicated-server), which has no host window.
+Right-click someone in it for the host controls. The PC hosting with Pulp's built-in server can use them on
+anyone. The session leader can use them too when the host allows it (*Let the session leader use the people
+controls too* in **Host options...**, only when the hosting PC doesn't join itself), and always on a
+[dedicated server](#dedicated-server), which has no host window.
 - **Make leader...** (asks first): that person's FL holds the project from now on, and people who join get
   it from them. Nobody reloads: everyone already has the same project. Both get a popup.
 - **Sync-only** / **Back to normal**: a sync-only person still gets everything the others do (and can load
@@ -329,7 +353,7 @@ both when the leader's project is sent and when someone loads a new sample durin
   files to Pulp: load those plugins' samples from the shared folder (below).
 
 ### The shared folder
-**Shared folder** in Pulp's window opens `C:\Users\Public\Documents\Pulp\Shared`: the same path on every
+**Shared folder** in Pulp's **Settings...** opens `C:\Users\Public\Documents\Pulp\Shared`: the same path on every
 PC. Whatever is in it, everyone in the session gets, at that same path. So a sample any plugin loads
 from there (Serum 2, Kontakt, a sampler, a wavetable, an impulse response) is found on everyone's PC,
 because the plugin's own saved path is right everywhere; Pulp doesn't need to understand the plugin.
@@ -349,7 +373,7 @@ because the plugin's own saved path is right everywhere; Pulp doesn't need to un
   sample picked again.
 
 ### Backups and crash reports
-- **Backups:** *Back up the project every [10] min* (on by default) saves a zip of the project and every
+- **Backups:** *Back up the project every [10] min* (**Settings...**, on by default) saves a zip of the project and every
   sample it uses into the song folder's `Backups\` whenever it changed; the newest 20 per song are kept.
 - **Crash reports:** if FL crashes, Pulp's window logs it and saves
   `Documents\Pulp\Crash reports\FL crash <date time>.zip`: FL's crash log and startup log from that run,
@@ -358,7 +382,7 @@ because the plugin's own saved path is right everywhere; Pulp doesn't need to un
   dump with what every thread was doing, which is what's needed to find a freeze. FL may still recover.
   If FL is then closed while not responding, `FL not responding <date time>.zip` has the dump too, and
   Pulp's log names the step FL was stuck in and where (the `STUCK` lines).
-- **Crash reports** in Pulp's window opens the folder. Send the zip to whoever helps you with Pulp.
+- **Crash reports** in Pulp's **Settings...** opens the folder. Send the zip to whoever helps you with Pulp.
 
 ### Server addresses
 | You type | Means |
@@ -370,9 +394,11 @@ because the plugin's own saved path is right everywhere; Pulp doesn't need to un
 | `pulp.example.com` | same thing: a bare host name means `wss://`, port 443 |
 
 ### Changing your settings
-Change your name in Pulp's window (it's used from the next connect), and your FL folder with
-**FL folder...** there (or run `pulp.exe --setup`). The song name, plugin lock time, backups and the
-projects folder are set there too and apply right away.
+Change your name in Pulp's window (it's used from the next connect). Your FL folder (**FL folder...**, or
+run `pulp.exe --setup`), the name for a new song, backups, the projects folder, cursors and the detailed log
+are in **Settings...**; the plugin lock time is in **Sync options...**; UPnP, max people, the leader's people
+controls and note merging are in **Host options...**. They apply right away (UPnP and merging the next time
+you host).
 
 ### Updates
 When Pulp's window opens, Pulp asks GitHub whether a newer release is out. If one is, it asks whether to
@@ -396,7 +422,7 @@ check off, put `auto_update=0` under `[Pulp]` in `%APPDATA%\Pulp\pulp.ini`.
 | The built-in host's sample store (a cache, safe to delete when not hosting) | `%LOCALAPPDATA%\Pulp\host-samples\` |
 | Pulp's scratch files (plugin states on their way) | `%TEMP%\Pulp\` |
 
-**Clear cache...** (bottom of Pulp's window) deletes the three caches above (`samples`, `host-samples`,
+**Clear cache...** (in **Settings...**) deletes the three caches above (`samples`, `host-samples`,
 `%TEMP%\Pulp`) after showing their size and asking. It won't run while FL Studio is open or you're
 hosting, and never touches songs, backups, the shared folder or settings.
 
@@ -404,7 +430,7 @@ hosting, and never touches songs, backups, the shared folder or settings.
 - Pulp's first start copies your flim settings (`%APPDATA%\flim\flim.ini`): FL folder, name, servers,
   remembered passwords and the rest. flim's file is left as it was.
 - New songs go to `Documents\Pulp\Projects`. Your flim songs stay in `Documents\flim\Projects`; open them
-  from there, or pick that folder with **Change...** to keep using it.
+  from there, or pick that folder with **Change projects folder...** (Settings) to keep using it.
 - The shared folder moves to `C:\Users\Public\Documents\Pulp\Shared`. Move your files over if you used it.
 - Everyone in a session needs Pulp, and a dedicated server needs this version's `server` code: Pulp and flim
   don't connect to each other.
@@ -421,7 +447,7 @@ See [`server/README.md`](server/README.md) for the protocol and options.
 - **Port:** 8080 by default; set `PORT` to change it.
 - **Limits** (both servers, for one open to the internet):
   - **People per session:** 8 by default. Set `PULP_MAX_PEOPLE` on the Node server; on the built-in host
-    it's **Max people** in the Host section of Pulp's window (2–64, applies at once, also while hosting).
+    it's **Max people** in **Host options...** (2–64, applies at once, also while hosting).
     Someone already in the session can always reconnect.
   - **Connections per address:** at most 12 open at once (`PULP_MAX_CONNS_PER_IP`).
   - **Wrong passwords:** after 8 from one address within 10 minutes, that address is refused until the
@@ -531,7 +557,7 @@ art/                    the orange logo by Kanomoly: Orange.ai and Orange.svg (t
   has the plugin and comes back if you install it. It's silent for you. FL warns once per plugin;
   after that, changes to it still arrive (the placeholder keeps the latest settings) and are only
   noted in Pulp's log.
-- **Something didn't sync**: tick **Detailed log** in Pulp's window (everyone in the session) and carry
+- **Something didn't sync**: tick **Detailed log** in Pulp's **Settings...** (everyone in the session) and carry
   on. When it happens again, note the time, click **Export log...** and attach the zip to an issue,
   one from each person if you can.
 - **FL crashed**: attach the crash report zip (see [Backups and crash reports](#backups-and-crash-reports)).

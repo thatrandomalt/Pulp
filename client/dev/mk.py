@@ -17,6 +17,15 @@ def session_pids(log=LOG):
 
 try: A, B = session_pids()
 except OSError: A = B = None
+def session_pid(name, log=LOG):                                  # the last FL that said "I am <name>" (None: none)
+    pid = None
+    try:
+        for l in open(log, encoding='utf-8', errors='replace'):
+            m = re.search(r'\[(\d+)\] I am %s ' % name, l)
+            if m: pid = int(m.group(1))
+    except OSError: pass
+    return pid
+C = session_pid('C')                                             # a third FL (trio.ps1: B and C join A)
 
 def probe(pid):
     try: p = fl.Probe(pid)
@@ -33,7 +42,8 @@ def build_vas(pid):
     k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)); k.CloseHandle(h)
     dll = os.path.join(os.path.dirname(buf.value), 'FLEngine_x64.dll')
     st = os.stat(dll)
-    cache = os.path.join(os.environ['TEMP'], 'pulp_vas_%d_%d.json' % (st.st_size, int(st.st_mtime)))
+    rows = os.stat(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'engine', 'fl_addrs.h'))   # (a row added: again)
+    cache = os.path.join(os.environ['TEMP'], 'pulp_vas_%d_%d_%d.json' % (st.st_size, int(st.st_mtime), int(rows.st_mtime)))
     ver = file_ver(dll)
     if not os.path.exists(cache):
         here = os.path.dirname(os.path.abspath(__file__))
@@ -77,7 +87,6 @@ TEST_SIGS = {
     0x1005590: [-1, 0, "41 56 41 55 57 56 53 48 83 ec 20 48 89 cb 48 89 d6 45 84 c0 74 ?? 48 89"],  # Clone's copy
     0x1191a50: [-1, 0, "55 53 48 81 ec 58 01 00 00 48 8b ec 48 c7 45 30 00 00 00 00 48 c7 45 38"],  # create automation clip
     0x1233b30: [1, 5, "e8 ?? ?? ?? ?? eb ?? 48 8b 05 ?? ?? ?? ?? 48 8b 15 ?? ?? ?? ?? 4c 63 41 10"],  # move an effect's slot
-    0x127c2a0: [-1, 0, "55 56 53 48 83 ec 30 48 8b ec 89 cb 40 89 d6 44 88 45 60 40 89 f1 80 f9"],  # mixer solo
     0x12d4140: [-1, 0, "55 41 56 41 55 57 56 53 48 83 ec 68 48 8b ec 48 89 4d 28 44 89 45 34 44"],  # set a step
     0x12eb580: [-1, 0, "55 53 48 81 ec d8 00 00 00 48 8b ec 48 c7 85 b8 00 00 00 00 00 00 00 48"],  # move playlist tracks
     0x12f38f0: [-1, 0, "55 56 53 48 81 ec d0 07 00 00 48 8b ec 48 c7 45 30 00 00 00 00 48 c7 45"],  # audio track link

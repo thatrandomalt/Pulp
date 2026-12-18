@@ -49,7 +49,8 @@ static int file_version(const wchar_t *file, WORD v[4]) {
 
 // pulp.exe's window <-> the engine in FL: WM_COPYDATA, dwData = one of these, UTF-8 text
 // (the engine's "Pulp window link" section has the formats).
-enum { GUI_STATUS = 1, GUI_LOG, GUI_CONNECT, GUI_DISCONNECT, GUI_HELLO, GUI_SETTINGS, GUI_ALERT, GUI_RESYNC, GUI_PEOPLE, GUI_ADMIN };
+enum { GUI_STATUS = 1, GUI_LOG, GUI_CONNECT, GUI_DISCONNECT, GUI_HELLO, GUI_SETTINGS, GUI_ALERT, GUI_RESYNC, GUI_PEOPLE, GUI_ADMIN,
+       GUI_SYNC, GUI_ITEMS, GUI_KEEP };   // sync options: the session's choices, the tracks / channels list, keep one local
 enum { NET_OFF, NET_CONNECTING, NET_ON, NET_ERR };   // the connection state in GUI_STATUS
 
 // %APPDATA%: from the environment first. The engine reads its settings while FL starts up, and
@@ -135,7 +136,9 @@ static void pulpcfg_pulp_dir(wchar_t *out, int cap) {
     if (FAILED(SHGetFolderPathW(NULL, CSIDL_PERSONAL, NULL, 0, d))) wcscpy_s(d, MAX_PATH, L"C:");
     swprintf_s(out, cap, L"%s\\Pulp", d);
 }
+// PULP_PROJECTS_DIR moves it for tests (several FLs on one PC wrote the same session copy at once).
 static void pulpcfg_projects_dir(wchar_t *out, int cap) {
+    if (GetEnvironmentVariableW(L"PULP_PROJECTS_DIR", out, cap) - 1u < (DWORD)cap - 1) return;
     pulpcfg_get(L"projects_dir", out, cap);
     if (!out[0]) { pulpcfg_pulp_dir(out, cap); wcscat_s(out, cap, L"\\Projects"); }
 }
