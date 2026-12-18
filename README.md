@@ -165,7 +165,7 @@ or the mixer). Arrows, outlines and glows can't be clicked and never get in your
 | | Version |
 |---|---|
 | **Oldest supported** | **26.1.7** (build 26.1.7.5654) |
-| Newest tested | 26.2.1 (build 26.2.1.5875) |
+| Newest tested | 26.2.2 (build 26.2.2.5885) |
 
 The engine finds FL's internal functions by searching FL's code when it starts, so small FL updates
 usually work without a Pulp update. If an FL update changed something Pulp can't find, FL runs normally
