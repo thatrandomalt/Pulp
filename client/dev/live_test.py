@@ -659,16 +659,19 @@ def wav_in(p, i, tag):                                          # the .wav p's c
     for k in (0, 1):
         m = re.search(r'[A-Za-z]:\\[^\x00-\x1f]*?\.wav', s[k:].decode('utf-16le', 'replace'))
         if m and os.path.exists(m.group()): return open(m.group(), 'rb').read()
+def other_sample(p, i):                                         # p's channel i with another .wav: its bytes, the preset
+    wav = os.path.join(TMP, 'Pulp live drop.wav')               # (another name than it plays: the state must differ)
+    if 'Pulp live drop.wav'.encode('utf-16le') in chan_state_bytes(p, i, 'a'): wav = wav[:-4] + ' 2.wav'
+    make_wav(wav, 600 + time.time() % 100)                      # new content each run: the others download it
+    src, dst = (os.path.join(TMP, n) for n in ('pulp_live_sampler.fst', 'pulp_live_sampler2.fst'))
+    p.call(V(p, 'SAVEPRESET'), p.mkstr(src), 32, chans(p)[i], 1)
+    fst_with_sample(src, dst, wav, replace=True)
+    return open(wav, 'rb').read(), dst
 def t_sample_drop(moved=False):
     i = next((i for i in range(len(chans(a))) if wav_in(a, i, 'a') is not None), None)   # a Sampler playing a .wav
     if i is None: print('   (no channel plays a .wav: skipped)'); return
-    wav = os.path.join(TMP, 'Pulp live drop.wav')               # (another name than it plays: the state must differ)
-    if 'Pulp live drop.wav'.encode('utf-16le') in chan_state_bytes(a, i, 'a'): wav = wav[:-4] + ' 2.wav'
-    make_wav(wav, 600 + time.time() % 100)                      # new content each run: B downloads it
-    want, ch = open(wav, 'rb').read(), chans(a)[i]
-    src, dst = (os.path.join(TMP, n) for n in ('pulp_live_sampler.fst', 'pulp_live_sampler2.fst'))
-    a.call(V(a, 'SAVEPRESET'), a.mkstr(src), 32, ch, 1)
-    fst_with_sample(src, dst, wav, replace=True)
+    ch = chans(a)[i]
+    want, dst = other_sample(a, i)
     if moved: add_named(a, 0, 'moves it'); i += 1; time.sleep(1.1)
     a.call(V(a, 'LOADPRESET'), a.mkstr(dst), 32, ch, 1)
     check('another sample into a Sampler', lambda: (wav_in(a, i, 'a') == want, True), lambda: (True, wav_in(b, i, 'b') == want), wait=15)
@@ -936,6 +939,39 @@ def t_chan_solo():
     check('...with the shared on/off, not A\'s solo', lambda: chon(b), lambda: before, wait=5)
     a.call(F(a, CHSOLO), chans(a)[1], 0)
     check('...unsolo: the same on both', lambda: chon(a), lambda: chon(b), wait=5)
+
+# A channel's state has its on/off in it: one going out while its sender had another channel soloed (or just after)
+# turned the channel off for everyone else, and one coming in turned it on and so ended the solo.
+def t_chan_solo_state():
+    if not need_c(): return
+    LOCKED = 10                                                 # s: a plugin someone changed is theirs that long
+    while len(chans(a)) < 3: add_named(a, len(chans(a)), 'S%d' % len(chans(a))); time.sleep(1.5)
+    smp = lambda: next((i for i in range(len(chans(a))) if wav_in(a, i, 'a') is not None), None)
+    if smp() is None: t_sample(); time.sleep(LOCKED)
+    i = smp(); s = 1 if i != 1 else 2                           # the channel whose state changes, the soloed one
+    n = len(chans(a)); solo = [int(k == s) for k in range(n)]
+    for k, ch in enumerate(chans(a)): a.w(a.q(ch + CH(a, 0x7bc)) + 24, struct.pack('<I', k << 16 | 7))   # (see t_chan_solo)
+    for p in (a, b, c):
+        for k in range(n): rec_set(p, k << 16 | 7, 1)
+    check('solo and states: all on', lambda: (chon(b), chon(c)), lambda: ([1] * n,) * 2, wait=8)
+    def load(p):
+        want, f = other_sample(p, i)
+        p.call(V(p, 'LOADPRESET'), p.mkstr(f), 32, chans(p)[i], 1)
+        return want
+    def arrived(what, want, ps):
+        check(what, lambda: [wav_in(p, i, 'b') == want for p in ps], lambda: [True] * len(ps), wait=15); time.sleep(1)
+    a.call(F(a, CHSOLO), chans(a)[s], 0); time.sleep(2)
+    arrived('solo and states: B\'s preset arrives', load(b), (a, c))
+    check('...and A stays soloed', lambda: chon(a), lambda: solo)
+    time.sleep(LOCKED); arrived('solo and states: A\'s preset arrives', load(a), (b, c))
+    check('...and turns nothing off for the others', lambda: (chon(b), chon(c)), lambda: ([1] * n,) * 2)
+    a.call(F(a, CHSOLO), chans(a)[s], 0)
+    check('...unsolo: all on again', lambda: (chon(a), chon(b)), lambda: ([1] * n,) * 2, wait=5)
+    time.sleep(2); a.call(F(a, CHSOLO), chans(a)[s], 0); time.sleep(2)
+    want = load(a); time.sleep(0.6)                             # its state goes out ~1 s after the load, while the click
+    rec_set(a, next(k for k in range(n) if k not in (i, s)) << 16 | 7, 1)   # that ended the solo has the rest still off
+    arrived('solo just over: A\'s preset arrives', want, (b, c))
+    check('...the same on all', lambda: (chon(a), chon(b), chon(c)), lambda: ([1] * n,) * 3, wait=4)
 
 # Clips naming a channel this FL doesn't have yet (its chan.add still being made ready, e.g. its sample) were
 # added at once, and FL crashed drawing the playlist. Now they wait for the channel.

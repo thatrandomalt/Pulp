@@ -430,8 +430,15 @@ everyone (a tester, 2026-10-27).
   64): `chsolostrip_cb` writes each channel's `+0x891` state there instead, as the mixer's are stripped. Before,
   a member reloading meanwhile got the solo and kept it after the leader's unsolo. (A song file saved while
   channel-soloed still opens soloed: FL doesn't save `+0x891`.)
+- A channel's own state (`.fst`) has the same two events (64 its index, 0 its on/off), and `LoadPresetFile` sets the
+  channel's on/off from it. Up to 26.12.22 a state sent while soloed (a preset on a muted channel, or the sweep's turn
+  for one worked in before) turned that channel off for everyone, and it stayed off: the sender's own shared value never
+  changed, so nothing was sent to put it back. `unit_save` strips it now (`chsolo_strip`, also the snapshot's), and for
+  `SOLO_HOLD_MS` after a solo, while the channels are still being put back, from the last synced value instead
+  (`+0x891` is stale then). The other way, a state coming in while soloed here is loaded with the channel's on/off as
+  it is here (`do_load`, `chon_swap_cb`): the shared "on" would turn it on and so end the solo.
 - Test: `live_test.py chan_solo` (12 checks; 4 fail on the engine before it, 2 more on the one before the
-  snapshot strip).
+  snapshot strip), `chan_solo_state` (the states, both ways).
 
 ### Mute fade
 - While audio runs, `SetTrackEnabled(t, 0)` doesn't clear `+0x18`: `sub_12C1810(record, 0)` starts a

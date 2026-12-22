@@ -556,6 +556,7 @@ static uint32_t mute_get(int t, int solo) {
 #define IS_CH_MUTE(id) ((id) < 0x70000000u && ((id) >> 16) < MAX_CH && ((id) & 0xFFFFu) == 7)   // REC_Chan_Mute: on/off
 static volatile LONG g_chSolo;             // a channel solo is on here
 static volatile DWORD g_chSoloAt;          // when it last went on or off (FL's loop over the channels: reads wait)
+#define SOLO_HOLD_MS 1500                  // on/off reads wait this long after a solo changed (the mixer's too)
 static int chan_list(void ***items);
 static char *chan_at(int i) {
     void **items;
@@ -1579,6 +1580,7 @@ static void links_resend_into(int unit, int a, int b) {
 
 // Save a unit's full state with FL's preset saver, with its links (above). Main thread only.
 // Returns malloc'd bytes (caller frees) or NULL (empty slot / failure).
+static void chsolo_strip(unsigned char *d, size_t n);
 static unsigned char *unit_save(int unit, int a, int b, size_t *n) {
     void *obj = unit_obj(unit, a, b);
     if (!obj) return NULL;
@@ -1594,6 +1596,7 @@ static unsigned char *unit_save(int unit, int a, int b, size_t *n) {
     if (r != 0) return NULL;
     {
         unsigned char *d = read_file(path, n);
+        if (d && unit == U_CH) chsolo_strip(d, *n);
         if (d) links_append(unit, a, b, &d, n);
         return d;
     }
@@ -1806,6 +1809,15 @@ static void phload_note(void *obj, const unsigned char *d, size_t n, int editGen
     g_nPhLoads++;
 }
 
+// Someone else's channel state while we solo in the channel rack: its on/off would turn the channel on, which ends
+// our solo. The file gets the channel's as it is here (swapped: again puts it back); mutes come as ops of their own.
+#define EV_CHON 0                          // byte: the channel is on
+static int chon_swap_cb(void *ctx, int id, const unsigned char *p, size_t n, size_t at, size_t end) {
+    (void)at; (void)end;
+    if (id == EV_CHON && n == 1) { unsigned char v = *p; *(unsigned char *)p = *(unsigned char *)ctx; *(unsigned char *)ctx = v; }
+    return 1;
+}
+
 static void do_load(const QItem *it) {
     Unit *u = unit_ptr(it->unit, it->a, it->b);
     void *obj = unit_obj(it->unit, it->a, it->b);
@@ -1824,7 +1836,11 @@ static void do_load(const QItem *it) {
         FILE *f = NULL;
         plug_agreed_set(it->unit, it->a, it->b, in, n);       // what a plugin-lock revert restores
         winbytes_keep(in, n, own, m);                         // our windows stay as they are
+        unsigned char on = 0;
+        int solo = it->unit == U_CH && g_chSolo && ((char *)obj)[CH_PRESOLO];   // (0: added since, it has none yet)
+        if (solo) { on = ((unsigned char *)obj)[CH_ON]; flp_walk(in, n, chon_swap_cb, &on); }
         if (fopen_s(&f, it->path, "wb") == 0 && f) { fwrite(in, 1, n, f); fclose(f); }
+        if (solo) flp_walk(in, n, chon_swap_cb, &on);          // (kept for a missing sample: phload_note)
     }
     free(own);
     if (!(it->mode & LOAD_FORCE) && hown && hown == hin) {   // we have exactly this already: no reload, no glitch
@@ -5020,18 +5036,23 @@ static int solostrip_cb(void *ctx, int id, const unsigned char *p, size_t n, siz
     (*t)++;
     return 1;
 }
-// Nor a channel rack solo of ours: each channel gets its on/off from before it (CH_PRESOLO), event 0 after the
-// channel's EV_NEWCHAN (its index), as everyone else has it.
-#define EV_CHON 0                          // byte: the channel is on
+// Nor a channel rack solo of ours, nor in a channel's own state (unit_save: it turned the channel off for everyone):
+// each channel gets the on/off everyone else has, event 0 after its EV_NEWCHAN (its index). That is the one from
+// before the solo (CH_PRESOLO), and once it's over, until chsolo_poll has put the channels back, the last one synced.
 static int chsolostrip_cb(void *ctx, int id, const unsigned char *p, size_t n, size_t at, size_t end) {
     int *ch = (int *)ctx;
     (void)at; (void)end;
     if (id == EV_NEWCHAN && n >= 2) *ch = *(const uint16_t *)p;
     else if (id == EV_CHON && n == 1 && *ch >= 0) {
-        uint32_t v = chmute_presolo(*ch, *p ? 1u : 0u);
+        Slot *s = slot_by_id((uint32_t)*ch << 16 | 7);
+        uint32_t v = g_chSolo ? chmute_presolo(*ch, *p ? 1u : 0u) : s ? s->last : REC_NONE;
         if (v != REC_NONE) *(unsigned char *)p = (unsigned char)v;
     }
     return 1;
+}
+static void chsolo_strip(unsigned char *d, size_t n) {
+    int ch = -1;
+    if (g_chSolo || GetTickCount() - g_chSoloAt < SOLO_HOLD_MS) flp_walk(d, n, chsolostrip_cb, &ch);
 }
 
 // Nor a playlist solo of ours: each track's on/off as the others know it, and no solo flag.
@@ -5066,7 +5087,7 @@ static unsigned char *project_snapshot(size_t *n) {
     unsigned char *d = read_file_w(path, n);
     DeleteFileW(path);
     if (d && solo_scan()) { int t = 0; flp_walk(d, *n, solostrip_cb, &t); }
-    if (d && g_chSolo) { int ch = -1; flp_walk(d, *n, chsolostrip_cb, &ch); }
+    if (d) chsolo_strip(d, *n);
     if (d && (pl_solo_look(), pl_solo_moved(), pl_soloed())) { int arr = -1; flp_walk(d, *n, plsolostrip_cb, &arr); }
     return d;
 }
@@ -9310,7 +9331,6 @@ static void schedule_units(DWORD now) {
 // mid-way: a mute change counts once two passes in a row read it, and not while solo is changing.
 // On unsolo the tracks go back to the mute states everyone shares (FL may unmute them all instead,
 // or leave the rest muted when a mute click ended the solo).
-#define SOLO_HOLD_MS    1500
 #define SOLO_RESTORE_MS 800                // after an unsolo: FL's own fades back are over by then (MUTE_FADE_MS)
 // While audio runs, FL mutes a track with a short fade: the track still reads enabled until the fade
 // ends, and an unmute meanwhile changes nothing, so the fade finishes muted (FL's sub_12C1810). A
