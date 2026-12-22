@@ -157,7 +157,7 @@ static void pat_capture(int p);
 static int  pat_matches_base(int p);
 static void unit_revert(const char *key);
 static void unit_worked(int unit, int a, int b);
-static void view_save(void);
+static void view_save(int same);
 static void view_restore(void);
 static void arr_known_take(void);
 static int  arr_count(void);
@@ -383,7 +383,7 @@ static gridrefresh_t g_gridRefresh;
 enum { T_PARAM, T_SNAP, T_LOAD, T_ADDCH, T_DELCH, T_STRUCT, T_FULL, T_ORDER, T_FXCLEAR, T_FXSYNC,
        T_NOTESNAP, T_NOTES, T_NOTESYNC, T_PROJLOAD, T_PROJDONE, T_PROJSNAP,
        T_CLIPSNAP, T_CLIPS, T_UNITREVERT, T_HINT, T_METASNAP, T_META, T_PATOP, T_RELOADU, T_PLUGFOCUS,
-       T_MIXSTRUCT, T_NAMEPROJ, T_PCOUNT, T_ARRSTRUCT, T_ARROP, T_VIEW, T_SOLO, T_FXSTRUCT };
+       T_MIXSTRUCT, T_NAMEPROJ, T_PCOUNT, T_ARRSTRUCT, T_ARROP, T_VIEW, T_SOLO, T_FXSTRUCT, T_PLUNSOLO };
 enum { U_CH, U_FX };
 enum { SNAP_BASELINE, SNAP_IF_DIFF, SNAP_FORCE, SNAP_COLLECT, SNAP_RESEND };   // RESEND: FORCE, for links_resend_into
 #define QCAP 16384
@@ -3214,6 +3214,87 @@ static uint64_t pl_link_hash(uint64_t h, const char *r) {
     h = fnv_add(h, &lt, 4);
     return fnv_add(h, &lx, 4);
 }
+// The rest of what a playlist track shares, sent as "tp":[on, icon, lock to content, grouped with the one above, mute
+// lock]: plain fields in FL (its own "same for every selected track", sub_12DE2A0 in 26.2.2, writes them and refreshes
+// the playlist). Its height, "lock to this size" and whether its group is collapsed are how each person looks at the
+// playlist, like the arrangement they are on: not sent, and kept across a reload (pl_view_save).
+// Solo in the playlist is each person's own listening, as the mixer's: FL turns the other tracks off for it (all but
+// the mute-locked ones), flags the soloed one and keeps each one's on/off from before in PL_TRK_PRESOLO; its unsolo
+// turns them all on, or back from that (an FL option). So from a solo until its put-back (do_plunsolo) a track's on/off
+// as the others know it is g_plOn: what was last sent, applied or taken as the baseline.
+#define PL_TRK_ICON    0x30
+#define PL_TRK_HEIGHT  0x34        // float, 1.0 = 100%
+#define PL_TRK_LOCKH   0x38        // int: "lock to this size", pixels; <= 0 not locked
+#define PL_TRK_ON      0x3c        // byte: not muted
+#define PL_TRK_CLOCK   0x3d        // byte: lock to content
+#define PL_TRK_GROUP   0x3e        // byte: grouped with the track above
+#define PL_TRK_SOLO    0xd4        // byte: soloed (FL saves it in the project)
+#define PL_TRK_MLOCK   0xd5        // byte: mute lock (a solo leaves it alone)
+#define PL_TRK_PRESOLO 0xd6        // byte: PL_TRK_ON from before the solo
+#define PL_TRK_OPEN    0xe4        // byte: its group is expanded
+#define PL_PROPS       5
+static unsigned char g_plOn[META_MAX];              // 2 on, 1 muted, 0 not known
+static volatile LONG g_plSolo[META_ARR_MAX];        // per arrangement: 1 soloed here, 2 its put-back is queued
+static int pl_solo_flag(int arr) {
+    int t;
+    __try {
+        const char *a = arr_obj(arr);
+        for (t = 1; a && t <= PL_TRK_MAX; t++) if (a[(size_t)t * PL_TRK_STRIDE + PL_TRK_SOLO]) return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return 0;
+}
+// Notices a solo: the poll thread every tick, the main thread before it reads or writes a track's mute.
+static void pl_solo_look(void) {
+    int a, n = arr_count();
+    for (a = 0; a < n; a++)
+        if (!g_plSolo[a] && pl_solo_flag(a) && !InterlockedCompareExchange(&g_plSolo[a], 1, 0))
+            logmsg("SOLO on in the playlist here, arrangement %d (each person's own: not synced)", a);
+}
+static int pl_on(int i, const char *r) {            // on/off as the others know it. SEH: the caller's
+    if (!g_plSolo[i / 512]) return r[PL_TRK_ON] != 0;
+    return g_plOn[i] ? g_plOn[i] == 2 : r[PL_TRK_PRESOLO] != 0;
+}
+// Main thread, before g_plOn is used: tracks moved while soloed took PL_TRK_PRESOLO along (FL swaps whole records),
+// g_plOn is by number. As many muted in both: moved, PRESOLO is right. Otherwise FL saved PRESOLO again from its
+// unsolo's all-on (a solo before our put-back), or a mute hadn't gone out when the solo began: g_plOn is.
+static void pl_solo_moved(void) {
+    int a, t, n = arr_count();
+    __try {
+        for (a = 0; a < n; a++) {
+            char *r0 = g_plSolo[a] ? arr_obj(a) : NULL;
+            unsigned char *on = g_plOn + a * 512;
+            int pre = 0, known = 0, differ = 0;
+            if (!r0) continue;
+            for (t = 1; t <= PL_TRK_MAX; t++) {
+                int m = !r0[(size_t)t * PL_TRK_STRIDE + PL_TRK_PRESOLO];
+                if (!on[t]) on[t] = m ? 1 : 2;
+                pre += m; known += on[t] == 1; differ |= m != (on[t] == 1);
+            }
+            for (t = 1; differ && t <= PL_TRK_MAX; t++) {
+                char *p = r0 + (size_t)t * PL_TRK_STRIDE + PL_TRK_PRESOLO;
+                if (pre == known) on[t] = *p ? 2 : 1; else *p = on[t] == 2;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void pl_on_take(int i) {                     // track i as it is now is what the others know
+    __try { const char *r = pl_track(i); if (r && !g_plSolo[i / 512]) g_plOn[i] = r[PL_TRK_ON] ? 2 : 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void pl_props(int i, const char *r, int *v) {
+    v[0] = pl_on(i, r);
+    v[1] = *(const int32_t *)(r + PL_TRK_ICON);
+    v[2] = r[PL_TRK_CLOCK] != 0;
+    v[3] = r[PL_TRK_GROUP] != 0;
+    v[4] = r[PL_TRK_MLOCK] != 0;
+}
+// (FL's defaults leave the hash as an older Pulp has it: their fingerprints match until someone uses these.)
+static uint64_t pl_props_hash(uint64_t h, int i, const char *r) {
+    static const int def[PL_PROPS] = { 1 };
+    int v[PL_PROPS];
+    pl_props(i, r, v);
+    return memcmp(v, def, sizeof(v)) ? fnv_add(h, v, sizeof(v)) : h;
+}
 static int meta_valid(int type, int i) {
     switch (type) {
     case M_MIX: case M_ROUTE: return i >= 0 && i < mix_count();
@@ -3320,6 +3401,7 @@ static uint64_t meta_hash(int type, int i) {
             h = fnv_add(h, r + PL_TRK_COLOR, 4);
             h = fnv_ustr(h, *(wchar_t **)(r + PL_TRK_NAME));
             h = pl_link_hash(h, r);
+            h = pl_props_hash(h, i, r);
             break; }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 1; }
@@ -3328,6 +3410,10 @@ static uint64_t meta_hash(int type, int i) {
 
 static void meta_rebase_type(int type) {
     int i;
+    if (type == M_PLT) {
+        pl_solo_look();
+        for (i = 0; i < META_MAX; i++) if (meta_valid(M_PLT, i)) pl_on_take(i);
+    }
     for (i = 0; i < meta_cap(type); i++) { g_mSeen[type][i] = g_mHash[type][i] = meta_hash(type, i); g_mAt[type][i] = 0; }
 }
 static void meta_rebase_patterns(void) { meta_rebase_type(M_PAT); meta_rebase_type(M_PMARK); }
@@ -3389,6 +3475,7 @@ static void meta_absorb(void) {
             if (g_mAt[t][i] || g_mSeen[t][i] != g_mHash[t][i] || (h = meta_hash(t, i)) == g_mPre[t][i]) continue;
             if (h != g_mHash[t][i]) logmsg("META %s %d changed along with the apply: taken as known", M_TAG[t], i);
             g_mSeen[t][i] = g_mHash[t][i] = h;
+            if (t == M_PLT) pl_on_take(i);
         }
 }
 
@@ -3872,6 +3959,11 @@ static char *meta_json(int t, int i) {
             color = *(uint32_t *)(r + PL_TRK_COLOR); name = *(wchar_t **)(r + PL_TRK_NAME);
             pl_link_get(r, &lt, &lx);
             o += sprintf_s(m + o, cap - o, ",\"lk\":[%d,%d]", lt, lx);
+            {
+                int v[PL_PROPS];
+                pl_props(i, r, v);
+                o += sprintf_s(m + o, cap - o, ",\"tp\":[%d,%d,%d,%d,%d]", v[0], v[1], v[2], v[3], v[4]);
+            }
             break; }
         case M_ROUTE: {
             int d, k = 0, nm = mix_count();
@@ -3933,6 +4025,7 @@ static void do_metasnap(const QItem *it) {
         if (!g_mAt[t][i]) g_mAt[t][i] = 1;
         return;
     }
+    if (t == M_PLT) { pl_solo_look(); pl_solo_moved(); }     // (a solo since the scan: its mutes aren't edits)
     h = meta_hash(t, i);
     if (!h || h == g_mHash[t][i]) return;
     if (meta_kept(t, i)) { g_mHash[t][i] = h; return; }      // kept on this FL (sync options)
@@ -3941,15 +4034,17 @@ static void do_metasnap(const QItem *it) {
     ws_send(m);
     free(m);
     g_mHash[t][i] = h;
+    if (t == M_PLT) pl_on_take(i);
     g_mSentAt[t][i] = GetTickCount();
     logmsg("META sent %s %d", M_TAG[t], i);
 }
 
+static int g_nArrKnown;                    // (the arrangements section)
 // Poll thread: find entities that changed locally and settled.
 static void scan_meta(DWORD now) {
     static DWORD last = 0;
     static int pend[M_NTYPES * META_MAX];
-    int t, i, np = 0;
+    int t, i, np = 0, npl = 0;
     if (now - last < META_SCAN_MS || g_patDepth) return;
     last = now;
     if (!g_metaReady) { meta_rebaseline(); g_metaReady = 1; return; }
@@ -3962,10 +4057,13 @@ static void scan_meta(DWORD now) {
             if (g_mSeen[t][i] == g_mHash[t][i]) continue;
             // gone / just appeared: structural sync handles it. (A remotely loaded channel's name is taken as
             // known when the load ends, meta_take_channel: a time window after it swallowed real renames.)
-            if (!g_mSeen[t][i] || !g_mHash[t][i]) { g_mHash[t][i] = g_mSeen[t][i]; continue; }
+            if (!g_mSeen[t][i] || !g_mHash[t][i]) { g_mHash[t][i] = g_mSeen[t][i]; if (t == M_PLT) pl_on_take(i); continue; }
             pend[np++] = t * META_MAX + i;
+            npl += t == M_PLT;
         }
-    if (np >= META_BULK) {
+    // (Many playlist tracks at once is an edit too: a group or a selection muted, a track inserted above named ones.
+    // Not while the arrangement list is changing: the tracks are still under their old numbers, arr_renumber.)
+    if (np - npl >= META_BULK || (npl >= META_BULK && arr_count() != g_nArrKnown)) {
         for (i = 0; i < np; i++) g_mHash[pend[i] / META_MAX][pend[i] % META_MAX] = g_mSeen[pend[i] / META_MAX][pend[i] % META_MAX];
         logmsg("META bulk change in %d entities: not sent", np);
         return;
@@ -4139,6 +4237,7 @@ static void do_meta(const QItem *it) {
     }
     if ((q = strstr(m, "\"c\":")) != NULL) { color = (uint32_t)strtoul(q + 4, NULL, 10); hasC = 1; }
     hasL = int_after(m, NULL, "\"l\":", &len);
+    if (t == M_PLT) { pl_solo_look(); pl_solo_moved(); }
     meta_absorb_begin();
     __try {
         switch (t) {
@@ -4223,7 +4322,7 @@ static void do_meta(const QItem *it) {
             break; }
         case M_PLT: {
             char *r = pl_track(i);
-            const char *lk = strstr(m, "\"lk\":[");
+            const char *lk = strstr(m, "\"lk\":["), *tp = strstr(m, "\"tp\":[");
             if (!r) break;
             // FL's setter also recolors the track's linked channel. Not from here: the link may be one this op
             // replaces (tracks moved), and a channel recolored at the sender comes as its own edit anyway. So
@@ -4255,6 +4354,22 @@ static void do_meta(const QItem *it) {
                     playlist_refresh();
                 }
             }
+            if (tp) {
+                int cur2[PL_PROPS], v[PL_PROPS], k;
+                char *e = (char *)tp + 5;
+                pl_props(i, r, cur2);
+                memcpy(v, cur2, sizeof(v));
+                for (k = 0; k < PL_PROPS && (*e == '[' || *e == ','); k++) v[k] = (int)strtol(e + 1, &e, 10);
+                if (memcmp(v, cur2, sizeof(v))) {
+                    *(int32_t *)(r + PL_TRK_ICON) = v[1];
+                    r[PL_TRK_CLOCK] = v[2] != 0;
+                    r[PL_TRK_GROUP] = v[3] && i % 512 > 1;      // (nothing above the first)
+                    r[PL_TRK_MLOCK] = v[4] != 0;
+                    r[g_plSolo[i / 512] ? PL_TRK_PRESOLO : PL_TRK_ON] = v[0] != 0;   // soloed here: heard after the unsolo
+                    g_plOn[i] = v[0] ? 2 : 1;
+                    playlist_refresh();
+                }
+            }
             break; }
         case M_MARK: case M_PMARK:
             marks_apply(t, i, m);
@@ -4268,6 +4383,7 @@ static void do_meta(const QItem *it) {
     free(name);
     g_mSeen[t][i] = g_mHash[t][i] = meta_hash(t, i);
     g_mAt[t][i] = 0;
+    if (t == M_PLT) pl_on_take(i);
     meta_absorb();
     logmsg("META applied %s %d", M_TAG[t], i);
 }
@@ -4813,6 +4929,8 @@ static void proj_rebaseline(void) {
     for (t = 0; t < mix_count() && t < MAX_MIX; t++)
         for (s = 0; s < MAX_FX_SLOTS; s++) g_fxU[t][s].inst = plugin_inst(fx_obj(t, s));
     notes_rebaseline();
+    memset(g_plOn, 0, sizeof(g_plOn));  // (another project's mutes)
+    for (i = 0; i < META_ARR_MAX; i++) InterlockedExchange(&g_plSolo[i], 0);
     keep_rebind();                      // (before the meta baseline: kept names / colors stay out of it)
     meta_rebaseline();
     rescan();
@@ -4899,6 +5017,22 @@ static int chsolostrip_cb(void *ctx, int id, const unsigned char *p, size_t n, s
     return 1;
 }
 
+// Nor a playlist solo of ours: each track's on/off as the others know it, and no solo flag.
+#define EV_PLARR 99                        // word: an arrangement's index, its tracks after it
+#define EV_PLTRK 238                       // int track, ..., +12 byte on, +48 byte soloed
+static int pl_soloed(void) { int a; for (a = 0; a < META_ARR_MAX; a++) if (g_plSolo[a]) return 1; return 0; }
+static int plsolostrip_cb(void *ctx, int id, const unsigned char *p, size_t n, size_t at, size_t end) {
+    int *arr = (int *)ctx, t;
+    (void)at; (void)end;
+    if (id == EV_PLARR && n >= 2) *arr = *(const uint16_t *)p;
+    if (id != EV_PLTRK || n < 49 || *arr < 0 || *arr >= arr_count() || !g_plSolo[*arr]) return 1;
+    t = *(const int32_t *)p;
+    __try {
+        if (t >= 1 && t <= PL_TRK_MAX) { ((unsigned char *)p)[12] = (unsigned char)pl_on(*arr * 512 + t, pl_track(*arr * 512 + t)); ((unsigned char *)p)[48] = 0; }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return 1;
+}
+
 // Leader: snapshot of the current project (FL's own project writer; the current file
 // name stays as it is). Returns malloc'd bytes or NULL. Main thread.
 static int g_ownSave = 0;                  // inside it: not a save to announce (save_detour)
@@ -4916,6 +5050,7 @@ static unsigned char *project_snapshot(size_t *n) {
     DeleteFileW(path);
     if (d && solo_scan()) { int t = 0; flp_walk(d, *n, solostrip_cb, &t); }
     if (d && g_chSolo) { int ch = -1; flp_walk(d, *n, chsolostrip_cb, &ch); }
+    if (d && (pl_solo_look(), pl_solo_moved(), pl_soloed())) { int arr = -1; flp_walk(d, *n, plsolostrip_cb, &arr); }
     return d;
 }
 
@@ -4944,6 +5079,7 @@ static void leader_project_loaded(void) {
         }
         d = read_file_w(cur, &n);
         if (d && solo_scan()) { int t = 0; flp_walk(d, n, solostrip_cb, &t); }
+        if (d && pl_soloed()) { int arr = -1; flp_walk(d, n, plsolostrip_cb, &arr); }
         if (d) { send_project(d, n, base_name(cur), 0, 0); free(d); return; }
     }
     d = project_snapshot(&n);
@@ -5205,7 +5341,7 @@ static void do_projload(const QItem *it) {
     if (!form || !proj) { logmsg("PROJECT load: FL objects not found"); return; }
     if (it->a) carry_take(); else carry_free();
     if ((closed = editors_close_all()) > 0) logmsg("PROJECT closed %d plugin window(s) before loading", closed);
-    view_save();                                              // (do_projdone puts this FL's own view back)
+    view_save(it->a);                                         // (do_projdone puts this FL's own view back)
     {   // how many channels it has: a load cancelled half-way ends with fewer (do_projdone)
         size_t n = 0;
         unsigned char *d = read_file_w(path, &n);
@@ -7627,12 +7763,41 @@ static void sel_restore(void) {
 #define SETARR_VA FLVA(SETARR)     // SetCurrentArrangement(index) (sub_12FB5F0: writes ARRCUR, redraws the playlist)
 static int g_viewArr = -1, g_viewPat = -1;
 static int g_haveSong = 0;
-static void view_save(void) {
+// So are the playlist tracks' heights and which groups are collapsed (by track number).
+static struct { float h; int32_t lock; char open; } g_plView[META_MAX];
+static int g_plViewN = 0;                  // arrangements in it
+static void pl_view_save(int same) {
+    int i;
+    g_plViewN = same ? arr_count() : 0;
+    __try {
+        for (i = 0; i < g_plViewN * 512; i++) {
+            const char *r = meta_valid(M_PLT, i) ? pl_track(i) : NULL;
+            if (!r) continue;
+            g_plView[i].h = *(const float *)(r + PL_TRK_HEIGHT); g_plView[i].lock = *(const int32_t *)(r + PL_TRK_LOCKH); g_plView[i].open = r[PL_TRK_OPEN];
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { g_plViewN = 0; }
+}
+static void pl_view_restore(void) {
+    int i, k = 0;
+    __try {
+        for (i = 0; i < g_plViewN * 512; i++) {
+            char *r = meta_valid(M_PLT, i) ? pl_track(i) : NULL;
+            if (!r || (*(float *)(r + PL_TRK_HEIGHT) == g_plView[i].h && *(int32_t *)(r + PL_TRK_LOCKH) == g_plView[i].lock && r[PL_TRK_OPEN] == g_plView[i].open)) continue;
+            *(float *)(r + PL_TRK_HEIGHT) = g_plView[i].h; *(int32_t *)(r + PL_TRK_LOCKH) = g_plView[i].lock; r[PL_TRK_OPEN] = g_plView[i].open;
+            k++;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("SELECT putting back the playlist track heights faulted"); }
+    g_plViewN = 0;
+    if (k) { playlist_refresh(); logmsg("SELECT kept this FL's own height / collapsed state of %d playlist tracks", k); }
+}
+static void view_save(int same) {          // same: this song again (another one's tracks are others)
+    pl_view_save(same);
     g_viewArr = g_haveSong ? cur_arr() : -1;
     g_viewPat = g_haveSong ? cur_pat() : -1;
 }
 static void view_restore(void) {
     int n = 0;
+    pl_view_restore();
     __try { n = (int)*(int64_t *)(*(char **)(g_flBase + (ARRS_VA - IMG_BASE)) - 8); } __except (EXCEPTION_EXECUTE_HANDLER) { n = 0; }
     __try {
         if (g_viewArr >= 0 && g_viewArr < n && g_viewArr != cur_arr()) ((void (*)(int))(g_flBase + (SETARR_VA - IMG_BASE)))(g_viewArr);
@@ -7680,6 +7845,7 @@ static int arr_take(void **objs, uint64_t *names, int *n) {
     *n = c;
     return 1;
 }
+static void do_plunsolo(int arr);
 static void arr_known_take(void) { int n; if (arr_take(g_arrKnown, g_arrNameH, &n)) g_nArrKnown = n; }
 // Poll thread: the list or a name changed here: the main thread looks (do_arrstruct).
 static void arr_poll(DWORD now) {
@@ -7702,6 +7868,14 @@ static void arr_renumber(const int *from, int n) {
     for (i = 0; i < META_MAX; i++) {
         int a = i / 512, f = a < n ? from[a] : -1;
         fp[i] = f >= 0 && f < META_ARR_MAX ? f * 512 + i % 512 : -1;
+    }
+    {   // (before the tracks' baselines below, which read them; a queued put-back has the old number: again)
+        static unsigned char on[META_MAX];
+        LONG solo[META_ARR_MAX];
+        memcpy(on, g_plOn, sizeof(on));
+        for (i = 0; i < META_ARR_MAX; i++) solo[i] = g_plSolo[i];
+        for (i = 0; i < META_MAX; i++) g_plOn[i] = fp[i] >= 0 ? on[fp[i]] : 0;
+        for (i = 0; i < META_ARR_MAX; i++) InterlockedExchange(&g_plSolo[i], fp[i * 512] >= 0 && solo[fp[i * 512] / 512] != 0);
     }
     meta_remap(M_PLT, fp, META_MAX);
     meta_remap(M_MARK, from, n);
@@ -8423,6 +8597,7 @@ static void run_task_inner(const QItem *it) {
     case T_NAMEPROJ: leader_name_project(); break;
     case T_PCOUNT: do_pcount(it); break;
     case T_ARRSTRUCT: do_arrstruct(); break;
+    case T_PLUNSOLO: do_plunsolo(it->unit); break;
     case T_ARROP: do_arrop(it); free(it->path); break;
     }
 }
@@ -9161,6 +9336,60 @@ static void chsolo_poll(DWORD now) {
     restoreAt = was ? (now + SOLO_RESTORE_MS) | 1 : 0;
     was = g_chSolo;
 }
+// The playlist's solo (g_plSolo). Over when FL's flag is gone, or, as FL leaves it on when tracks are turned back on by
+// hand, once every track with clips that is on for everyone is on here again: otherwise that person's mutes never went
+// out any more (FL saves the flag with the song too). Another track turned on beside the soloed one is still theirs.
+static int pl_solo_over(int arr, int byHand) {
+    unsigned char used[512] = { 0 }, *d = NULL;
+    unsigned n = 0, k;
+    int t, others = 0, left = 0;
+    if (!pl_solo_flag(arr)) return 1;
+    if (!byHand) return 0;
+    __try {
+        for (t = 1; t <= PL_TRK_MAX; t++) {
+            const char *r = pl_track(arr * 512 + t);
+            others += r[PL_TRK_ON] && !r[PL_TRK_SOLO] && !r[PL_TRK_MLOCK];
+        }
+        if (!others) return 0;                               // FL's own solo, as it left it
+        d = clips_copy(arr, &n);
+        for (k = 0; k < n; k++) {
+            t = 500 - *(const uint16_t *)(d + (size_t)k * CLIP_SIZE + CLIP_TRK_OFS);
+            if (t < 1 || t > PL_TRK_MAX || used[t]) continue;
+            used[t] = 1;
+            left += pl_on(arr * 512 + t, pl_track(arr * 512 + t)) && !pl_track(arr * 512 + t)[PL_TRK_ON];
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { left = 1; }
+    free(d);
+    return n && !left;
+}
+static void pl_solo_poll(DWORD now) {
+    static DWORD last;
+    int a, n = arr_count(), byHand = now - last >= 250;
+    if (byHand) last = now;
+    pl_solo_look();
+    for (a = 0; a < n; a++)
+        if (g_plSolo[a] == 1 && pl_solo_over(a, byHand) && InterlockedCompareExchange(&g_plSolo[a], 2, 1) == 1) enqueue_unit(T_PLUNSOLO, a, 0, 0, 0, NULL);
+}
+// Main thread: every track back to the on/off everyone shares, whatever FL's unsolo left (all on, usually).
+static void do_plunsolo(int arr) {
+    int t, k = 0;
+    if (!g_plSolo[arr]) return;                              // (another project, or renumbered meanwhile)
+    if (arr >= arr_count()) { InterlockedExchange(&g_plSolo[arr], 0); return; }
+    pl_solo_moved();
+    if (!pl_solo_over(arr, 1)) { InterlockedExchange(&g_plSolo[arr], 1); return; }   // soloed again
+    __try {
+        for (t = 1; t <= PL_TRK_MAX; t++) {
+            char *r = pl_track(arr * 512 + t);
+            int on = pl_on(arr * 512 + t, r);
+            if ((r[PL_TRK_ON] != 0) != on) { r[PL_TRK_ON] = (char)on; k++; }
+            r[PL_TRK_SOLO] = 0;
+            g_plOn[arr * 512 + t] = on ? 2 : 1;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("SOLO putting back the playlist's mutes faulted"); }
+    InterlockedExchange(&g_plSolo[arr], 0);
+    logmsg("SOLO off in the playlist here, arrangement %d: %d track(s) back to everyone's on/off", arr, k);
+    if (k) playlist_refresh();
+}
 static void solo_poll(DWORD now) {
     static int was = -1;
     static DWORD restoreAt;                // an unsolo's put-back is due (0 = none)
@@ -9265,6 +9494,7 @@ static DWORD WINAPI pollThread(LPVOID p) {
         if (!g_inHook && (now - lastScan > RESCAN_MS || InterlockedExchange(&g_rescanNow, 0))) { rescan(); retry_pending(); lastScan = now; }
         reload_poll();
         plugfocus_poll(now);
+        pl_solo_poll(now);                         // (before scan_meta, which reads the mutes)
         scan_notes(now);
         scan_clips(now);
         arr_poll(now);

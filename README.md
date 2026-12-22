@@ -59,7 +59,8 @@ sell it, as long as you credit both Pulp and fckwader's flim (see [License](#lic
 | Adding, replacing and removing mixer effects | |
 | Notes in every pattern; pattern names, colors and length (so new patterns too) | |
 | Inserting, cloning, deleting and splitting patterns (later patterns move along) | |
-| Playlist clips, with their own pan, pitch, gain and stretch; playlist track names and colors | |
+| Playlist clips, with their own pan, pitch, gain and stretch | |
+| Playlist tracks: names, colors, icons, mutes and mute lock, lock to content, grouping. Track heights and which groups are collapsed stay each person's own | |
 | Arrangements: adding, cloning, deleting and renaming them (everyone stays on their own arrangement and pattern, also when the leader's project is loaded again) | |
 | Playlist markers (including time signature markers); the project's time signature | |
 | Time signatures of single patterns (pattern menu) and piano roll markers | |
@@ -117,7 +118,9 @@ when you unsolo, your tracks get back the mutes everyone shares, including any s
 you were soloing. (A mute reaches the others about 0.4 s after you click it: a solo click mutes a track
 just before it solos, and that mute must not go out.) A song saved while soloed opens soloed only for whoever opens it; the others get it
 with every track on, which is what the solo leaves when it ends. Soloing a channel in the channel rack is
-yours the same way. The main volume knob is yours too. (Both can be shared: [Sync options](#sync-options).)
+yours the same way, and so is soloing a playlist track: mutes someone makes meanwhile are there when you
+unsolo. The main volume knob is yours too. (Main volume and the mixer's and channel
+rack's solo can be shared: [Sync options](#sync-options).)
 
 ### Sync options
 **Sync options...** in Pulp's window has everything about what syncs:

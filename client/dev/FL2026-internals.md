@@ -113,7 +113,7 @@ Offsets that changed from FL 25.2.3.5171 are marked with the old value in bracke
 |---|---|---|---|
 | `ARRS_VA` / `ARRCUR_VA` | `0x196eb60` / `0x15d65f0` | arrangement pointer array (count int64 at `-8`) / current index | `0x12e1a60` current arrangement |
 | arrangement `+0x14` | | clip array object; clip record `0x58` [`0x50`] bytes: `+0xc` track (499 = track 1), `+0x20` id | arrangement ctor `0x12e3230` |
-| arrangement `+t*0x114` | | playlist track `t` (1..500): name `+0x24`, color `+0x2c`; `+0x24+180` link type (1 = mixer-linked audio track, 3 = channel-linked instrument track), `+0x24+184` mixer track | `PLTRACK_VA` `0x12e60f0`, `sub_12A4030` |
+| arrangement `+t*0x114` | | playlist track `t` (1..500): name `+0x24`, color `+0x2c`, the rest in section 12 ("Playlist tracks"); `+0x24+180` link type (1 = mixer-linked audio track, 3 = channel-linked instrument track), `+0x24+184` mixer track | `PLTRACK_VA` `0x12e60f0`, `sub_12A4030` |
 | `PLFORM_VA` / `PLREFRESH_VA` | `0x15e35c8` / `0xe39560` | playlist form / `RefreshPlaylist(form)` | |
 | `ARR_MARKERS` | `0x21c48` | arrangement: marker dynarray, record `0x34`: pos `+0`, action `+4` (8 = time signature), name `+8`, num/den `+0x10/+0x11`; the rest is FL's own (its refresh writes `+0x14`, `+0x18`; an .flp keeps none of it: never hashed or sent, `MARK_DATA`) | `0x12d88c0` |
 | `MARKADD_VA` | `0x10637c0` | `MarkerListAdd(&list, pos, name, action, num, den)` | |
@@ -181,7 +181,8 @@ treats 172 as a plain dword event loses alignment there and misses everything af
 Events Pulp uses: 196 sample path (UTF-16), 199 version, 201 / 203 plugin name, 212 new plugin, 213
 plugin data (Image-Line TLV records, or a VST wrapper blob), 224 note channel, 233 playlist items, 236
 mixer track flags (`u32, flags, u32`, one per track in track order: 8 enabled, `0x1000` soloed), 237
-project time (creation date + work time as two doubles).
+project time (creation date + work time as two doubles), 99 (word) arrangement index with a 238 (70 bytes)
+for each of its playlist tracks after it (section 12, "Playlist tracks").
 
 ## 4. Mixer tracks
 
@@ -1667,6 +1668,70 @@ Hidden while FL is minimized or Show cursors is off, and where another window co
 - `live_test.py` takes a third FL as C (`mk.C`, "I am C"); `ini_for(pid, ...)` writes pulp.ini, has that FL
   alone read it again (GUI_SETTINGS), and puts the file back.
 
+### Playlist tracks
+The record (arrangement `+t*0x114`) is the same in 26.1.7 and 26.2.2 (every reader and writer compared, and read
+live). Event 238 is `int track` (1..500) and then the fields at the offsets in the second column.
+
+| Record | Event 238 | What | FL's default | Pulp |
+|---|---|---|---|---|
+| `+0x2c` | `+4` | color | | synced |
+| `+0x30` | `+8` | icon (int) | 0 | synced |
+| `+0x34` | `+13` | height (float, 1.0 = 100%) | 1.0 | each person's own |
+| `+0x38` | `+17` | "lock to this size" (int pixels, <= 0 not locked) | -16 | each person's own |
+| `+0x3c` | `+12` | on (not muted) | 1 | synced |
+| `+0x3d` | `+21` | lock to content (FL's menu also sets icon 93 if there was none) | 0 | synced |
+| `+0x3e` | `+46` | grouped with the track above | 0 | synced |
+| `+0x40`..`+0x57` | `+22`..`+45` | performance mode settings | | not synced |
+| `+0xd4` | `+48` | soloed | 0 | each person's own |
+| `+0xd5` | `+47` | mute lock (a solo leaves the track alone) | 0 | synced |
+| `+0xd6` | not saved | on/off from before the solo | 1 | |
+| `+0xd8`, `+0xdc`, `+0xe0` | `+49`, `+53`, `+57` | link type, mixer track, channel (section 5, "Playlist track links") | | synced |
+| `+0xe4` | `+61` | its group is expanded | 1 | each person's own |
+| `+0xf0` | `+66` bit 0 | not identified | | not synced |
+
+- Functions (26.2.2, in brackets 26.1.7): solo `sub_12DAFE0` [`sub_12E7FC0`] `(arrangement, track, 0, with its
+  group)` toggles; is-soloed, a shape and not the flag, `sub_12D98C0` [`sub_12E68E0`]; "the same for every
+  selected track" `sub_12DE2A0(arrangement, track, mask)`: 1 color, 2 icon, 4 lock to content, 8 mute, `0x10`
+  locked height, `0x80` height, `0x100` group, `0x200` mute lock; set icon `sub_12DA7F0` (also gives the icon to
+  the linked channel, `+0x7c`, and mixer track, `+0x1c`).
+- All of them are plain writes followed by a playlist refresh, so the engine writes the fields and calls
+  `PLREFRESH`. They go with the track's name and color: `meta.set` `"pl"`, `"tp":[on, icon, lock to content,
+  grouped, mute lock]`. FL's defaults add nothing to the hash, so an untouched track's fingerprint is what older
+  Pulps have.
+- 24 or more changed entities at once read as "bulk, not sent" (`META_BULK`), which would drop a mute of a big
+  selection or group. Playlist tracks don't count for it any more, except while the arrangement list is
+  changing. 60 tracks at once take about 0.5 s.
+- Two people changing the same track within `META_CONFLICT_MS` (1.5 s): the leader's change wins, for all of
+  its fields, as with names and colors.
+
+**Solo** mutes the other tracks, as the mixer's does (section 4). FL turns off every track without mute lock,
+sets `+0xd4` on the soloed one and keeps the earlier on/off in `+0xd6`; unsolo turns them all on, or back from
+`+0xd6` (the same main-form option as the mixer's). It is one step, no fades, and a right-click solos without
+muting first, so none of the mixer's waiting is needed. In the engine (`pl_solo_*`, `do_plunsolo`):
+- From the moment a solo flag shows (looked at every poll tick, and on the main thread before a track is read
+  or written) until the put-back, a track's on/off for everyone else is `g_plOn`: what was last sent, applied
+  or taken as the baseline. So the solo's mutes are never read as edits. `+0xd6` isn't used for that (a
+  solo right after an unsolo, before the put-back, saves FL's all-on there), only as the fallback when `g_plOn`
+  isn't known.
+- A mute that arrives meanwhile goes into `g_plOn` and `+0xd6` and is heard after the unsolo.
+- Moving tracks swaps their whole records (`sub_12D71E0`), so `+0xd6` moves along and `g_plOn`, by number, doesn't.
+  `pl_solo_moved`: they differ with as many muted in both, so tracks moved and `+0xd6` is right (`pl_solo_move`).
+- When the solo ends, every track gets everyone's on/off back.
+- FL leaves `+0xd4` set when the tracks are turned back on by hand, and saves it with the song. Left at that, this
+  person's mutes would never go out again: the solo counts as over once every track with clips is as everyone has it.
+- `project_snapshot` and `leader_project_loaded` write `g_plOn` into event 238 and clear its solo byte
+  (`plsolostrip_cb`). A song saved while soloed has only the solo's mutes (`+0xd6` isn't saved), so there the
+  others get every track on.
+- ponytail: a mute clicked less than `META_SETTLE_MS` (0.3 s) before a solo hasn't gone out yet and is put back too;
+  the *Solo* sync option covers the mixer and the channel rack, not the playlist.
+
+**Height, locked height, collapsed** are how someone looks at the playlist, like the arrangement they are on:
+not sent. A reload of the same song keeps them, by track number (`pl_view_save` / `pl_view_restore`, in
+`view_save(same)`); another song brings its own. The arrows already allow for tracks of other heights.
+
+Tests: `live_test.py pl_mute pl_icon pl_content_lock pl_mute_lock pl_group pl_many pl_solo pl_solo_move
+pl_solo_ends pl_view pl_solo_song`; `stress` changes these fields and solos too.
+
 ## 13. What FL 2026 added to a project, and how to find what Pulp misses
 
 ### Finding it
@@ -1697,6 +1762,7 @@ Hidden while FL is minimized or Show cursors is off, and where another window co
   name and color it goes without reloading the plugin.
 
 ### Not synced, older than FL 2026
-- Playlist tracks (event 238, record `+0x2c`): mute (`+0x3c`), icon (`+0x30`), height (`+0x34`), locked height
-  (`+0x38`), lock to content (`+0x3d`), grouped (`+0x3e`), collapsed (`+0xe4`), performance settings (`+0x40`..`+0x57`).
-  Mute needs what the mixer's has first: the playlist's solo mutes the other tracks.
+- Playlist tracks (section 12, "Playlist tracks"): performance settings (`+0x40`..`+0x57`) and `+0xf0`. Height, locked
+  height and collapsed are each person's own.
+- Icons of channels (`+0x7c`) and mixer tracks (`+0x1c`): a playlist track's icon syncs, the copy FL gives the channel
+  or mixer track linked to it doesn't.

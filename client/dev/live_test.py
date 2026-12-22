@@ -437,6 +437,154 @@ def t_pltrack():
     a.call(F(a, 0x12e60f0), arr(a), 3, a.mkstr('PulpTrack'), 0x000000ff)
     check('playlist track name', lambda: ustr(a, a.q(arr(a) + 3 * 0x114 + 0x24)), lambda: ustr(b, b.q(arr(b) + 3 * 0x114 + 0x24)))
 
+# The rest of a playlist track's fields (FL2026-internals.md, "Playlist tracks"): each one changed on another FL as FL
+# does it (plain writes; the solo with FL's own function), read on all of them.
+PLSOLO = 0x12e7fc0                                              # (arrangement, track, 0, with its group): solo / unsolo
+PLP = {'on': 0x3c, 'lock to content': 0x3d, 'group': 0x3e, 'mute lock': 0xd5}
+def plt(p, t, off, i=None): return p.r(arr(p, i) + t * 0x114 + off, 1)[0]
+def plt_set(p, t, off, v): p.w(arr(p) + t * 0x114 + off, bytes([v]))
+def pl_icon(p, t): return p.d(arr(p) + t * 0x114 + 0x30)
+def pl_ons(p, n=500, i=None):                                   # tracks 1..n: on (not muted)
+    d = p.r(arr(p, i), (n + 1) * 0x114); return [d[t * 0x114 + 0x3c] for t in range(1, n + 1)]
+def pl_props(p, n=40):
+    d = p.r(arr(p), (n + 1) * 0x114)
+    return [(d[t * 0x114 + 0x3c], struct.unpack_from('<i', d, t * 0x114 + 0x30)[0], d[t * 0x114 + 0x3d], d[t * 0x114 + 0x3e], d[t * 0x114 + 0xd5]) for t in range(1, n + 1)]
+def pl_solo(p, t): p.call(F(p, PLSOLO), arr(p), t, 0, 0); p.call(F(p, 0xe39560), p.q(p.g(F(p, PLFORM))))
+def everyone(): return [p for p in (a, b, c) if p]
+def t_pl_mute():
+    ps = everyone()
+    for who, t, v in ((a, 21, 0), (b, 22, 0), (ps[-1], 23, 0), (b, 21, 1), (a, 22, 1), (a, 23, 1)):
+        plt_set(who, t, 0x3c, v)
+        check('playlist track %d %s' % (t, 'on' if v else 'muted'), lambda: [plt(p, t, 0x3c) for p in ps], lambda: [v] * len(ps), wait=5)
+        if t == 23: time.sleep(1.6)                             # (changed twice within META_CONFLICT_MS: the leader's stays)
+def t_pl_icon():
+    ps = everyone()
+    for who, v in ((a, 12), (b, 40), (ps[-1], 0)):
+        who.w(arr(who) + 24 * 0x114 + 0x30, struct.pack('<i', v))
+        check('playlist track icon %d' % v, lambda: [pl_icon(p, 24) for p in ps], lambda: [v] * len(ps), wait=5)
+        time.sleep(1.6)
+def pl_flag(name, t):
+    ps = everyone()
+    for who, v in ((ps[-1], 1), (a, 0), (b, 1), (a, 0)):
+        plt_set(who, t, PLP[name], v)
+        check('playlist track %s %d' % (name, v), lambda: [plt(p, t, PLP[name]) for p in ps], lambda: [v] * len(ps), wait=5)
+        time.sleep(1.6)
+def t_pl_content_lock(): pl_flag('lock to content', 25)
+def t_pl_mute_lock(): pl_flag('mute lock', 26)
+def t_pl_group():
+    pl_flag('group', 28)
+    ps = everyone()
+    for t in (28, 29, 30): plt_set(a, t, 0x3e, 1)               # three tracks under 27
+    check('playlist group of 4', lambda: [[plt(p, t, 0x3e) for t in range(27, 32)] for p in ps], lambda: [[0, 1, 1, 1, 0]] * len(ps), wait=5)
+    check('...shown expanded on everyone', lambda: [plt(p, 27, 0xe4) for p in ps], lambda: [1] * len(ps), wait=0)
+    time.sleep(1.6)                                             # (changed by two within META_CONFLICT_MS: the leader's stays)
+    plt_set(b, 27, 0x3c, 0); [plt_set(b, t, 0x3c, 0) for t in (28, 29, 30)]   # the group muted on B
+    check('...muted as a group', lambda: [[plt(p, t, 0x3c) for t in range(27, 32)] for p in ps], lambda: [[0, 0, 0, 0, 1]] * len(ps), wait=5)
+    time.sleep(1.6)
+    for t in range(27, 31): plt_set(a, t, 0x3c, 1); plt_set(a, t, 0x3e, 0)
+    check('...ungrouped and on again', lambda: [pl_props(p) for p in ps[1:]], lambda: [pl_props(a)] * (len(ps) - 1), wait=5)
+
+# More than META_BULK (24) tracks in one go is an edit like any other.
+def t_pl_many():
+    ps = everyone(); pos = os.path.getsize(LOG)
+    d = bytearray(a.r(arr(a) + 0x114 * 101, 0x114 * 60))
+    for v in (0, 1):
+        for k in range(60): d[k * 0x114 + 0x3c] = v
+        for k in range(60): plt_set(a, 101 + k, 0x3c, v)
+        t0 = time.time()
+        check('60 playlist tracks %s at once' % ('on' if v else 'muted'), lambda: [pl_ons(p, 170)[100:160] for p in ps[1:]], lambda: [[v] * 60] * (len(ps) - 1), wait=12)
+        print('   (%.1f s)' % (time.time() - t0)); time.sleep(1.6)
+    check('...nobody was out of step', lambda: [l[:140] for p in (A, B, C) if p for l in log_since(pos, p) if 'DESYNC' in l or 'bulk change' in l], lambda: [], wait=0)
+
+# The playlist's solo is each person's own: FL turns the other tracks off for it.
+def t_pl_solo():
+    ps = everyone(); rest = ps[1:]
+    sent = lambda pos: [l for p in (A, B, C) if p for l in log_since(pos, p) if 'META sent pl' in l]
+    plt_set(a, 36, 0x3c, 0); plt_set(a, 37, 0xd5, 1)            # one muted for everyone, one mute-locked
+    check('pl solo: 36 muted, 37 mute-locked for all', lambda: [(plt(p, 36, 0x3c), plt(p, 37, 0xd5)) for p in ps], lambda: [(0, 1)] * len(ps), wait=5)
+    time.sleep(1.6); shared = pl_ons(b); pos = os.path.getsize(LOG)
+    pl_solo(a, 33); time.sleep(2.5)
+    check('pl solo: A hears 33 (and the locked one)', lambda: [t for t, on in enumerate(pl_ons(a), 1) if on], lambda: [33, 37], wait=0)
+    check("pl solo: the others' tracks stay on", lambda: [pl_ons(p) == shared for p in rest], lambda: [True] * len(rest), wait=0)
+    check('pl solo: nobody sent a track', lambda: sent(pos), lambda: [], wait=0)
+    plt_set(b, 34, 0x3c, 0); plt_set(b, 36, 0x3c, 1)            # B mutes 34 and turns 36 on meanwhile
+    check("pl solo: B's mutes reach the others, not A's solo", lambda: ([(plt(p, 34, 0x3c), plt(p, 36, 0x3c)) for p in rest], [t for t, on in enumerate(pl_ons(a), 1) if on]),
+          lambda: ([(0, 1)] * len(rest), [33, 37]), wait=5)
+    time.sleep(1); shared = pl_ons(b); pos = os.path.getsize(LOG)
+    pl_solo(a, 33)
+    check('pl unsolo: A has the shared mutes', lambda: pl_ons(a) == shared, lambda: True, wait=4)
+    check("...the others' unchanged, nothing sent", lambda: ([pl_ons(p) == shared for p in rest], sent(pos)), lambda: ([True] * len(rest), []), wait=0)
+    for t in (33, 35, 33, 35, 35): pl_solo(a, t); time.sleep(0.15)   # one track after another, quickly
+    time.sleep(2.5)
+    check('pl solo in a burst: all as before', lambda: ([pl_ons(p) == shared for p in ps], sent(pos)), lambda: ([True] * len(ps), []), wait=4)
+    pl_solo(a, 33); time.sleep(1); plt_set(a, 35, 0x3c, 1); time.sleep(2)   # 35 turned on beside it by hand
+    check('pl solo: a track turned on beside it stays', lambda: ([t for t, on in enumerate(pl_ons(a), 1) if on], sent(pos)), lambda: ([33, 35, 37], []), wait=0)
+    pl_solo(a, 33); pl_solo(a, 33)
+    check('...unsolo: back to shared', lambda: [pl_ons(p) == shared for p in ps], lambda: [True] * len(ps), wait=4)
+    time.sleep(1); plt_set(a, 35, 0x3c, 0)                      # and A's mutes go out again
+    check('...a mute after it syncs', lambda: [plt(p, 35, 0x3c) for p in ps], lambda: [0] * len(ps), wait=5)
+    for t in (34, 35): plt_set(a, t, 0x3c, 1)
+    plt_set(a, 37, 0xd5, 0)
+    check('...and the rest is put right', lambda: [pl_props(p) for p in rest], lambda: [pl_props(a)] * len(rest), wait=5)
+
+# Tracks moved while soloed take their mutes along: a named one (its name goes out at once) and a plain one.
+def t_pl_solo_move():
+    ps = everyone(); wait_reload(a)
+    muted = lambda p: [t for t, on in enumerate(pl_ons(p), 1) if not on]
+    for t in muted(a): plt_set(a, t, 0x3c, 1)                   # (what earlier tests left)
+    time.sleep(1.6)
+    a.call(F(a, 0x12e60f0), arr(a), 3, a.mkstr('Moved'), 0x404041)
+    for t in (3, 8): plt_set(a, t, 0x3c, 0)
+    check('pl solo move: 3 and 8 muted for all', lambda: [muted(p) for p in ps], lambda: [[3, 8]] * len(ps), wait=5)
+    time.sleep(1.6); pl_solo(a, 5); time.sleep(1); pl_step(a, 3, 1)
+    check('...the named one moved to 4', lambda: [(pl_names(p)[3], muted(p)) for p in ps[1:]], lambda: [('Moved', [4, 8])] * (len(ps) - 1), wait=5)
+    pl_step(a, 8, 1); time.sleep(1.6); pl_solo(a, 5)
+    check('...unsolo: the plain one at 9', lambda: [muted(p) for p in ps], lambda: [[4, 9]] * len(ps), wait=6)
+    time.sleep(1.6)
+    for t in (4, 9): plt_set(a, t, 0x3c, 1)
+    check('...all on again', lambda: [muted(p) for p in ps], lambda: [[]] * len(ps), wait=5)
+
+# A solo ended by hand (the other tracks with clips turned on again, FL's flag stays): mutes sync again. And a member
+# that loads the leader's project while it is soloed gets everyone's mutes, not the solo.
+def t_pl_solo_ends():
+    ps = everyone(); rest = ps[1:]
+    ca = a.q(arr(a) + 0x14); vmt = a.q(ca); rec = a.alloc(0x58)
+    a.call(va(a, a.q(vmt + 16)), ca, rec)
+    for t in (33, 34, 35): a.w(rec, struct.pack('<IIIH', 96 * t, 0x5000 + 1, 384, 500 - t)); a.call(va(a, a.q(vmt + 8)), ca, rec)
+    a.call(F(a, 0xe39560), a.q(a.g(F(a, PLFORM))))
+    check('pl solo ends: clips everywhere', lambda: [len(clips(p)[1]) for p in rest], lambda: [len(clips(a)[1])] * len(rest), wait=6)
+    used = sorted({500 - struct.unpack_from('<H', r, 0xc)[0] for r in clips(a)[1]})
+    plt_set(a, 40, 0x3c, 0)
+    check('pl solo ends: 40 muted for all', lambda: [plt(p, 40, 0x3c) for p in ps], lambda: [0] * len(ps), wait=5)
+    time.sleep(1.6); shared = pl_ons(b)
+    pl_solo(a, 33); time.sleep(1.5); pos = os.path.getsize(LOG)
+    engine_cmd(B, GUI_RESYNC)
+    check('pl solo ends: B reloads the soloed leader\'s project', lambda: logged(pos, B, 'PROJECT settled', 40), lambda: True, wait=0)
+    check('...without the solo', lambda: (pl_ons(b) == shared, any(plt(b, t, 0xd4) for t in range(1, 501))), lambda: (True, False), wait=5)
+    check('...A stays soloed', lambda: (plt(a, 33, 0x3c), plt(a, 34, 0x3c), plt(a, 33, 0xd4)), lambda: (1, 0, 1), wait=0)
+    for t in used: plt_set(a, t, 0x3c, 1)                       # every track with clips on again by hand
+    check('pl solo ended by hand: A back to shared', lambda: (pl_ons(a) == shared, plt(a, 33, 0xd4)), lambda: (True, 0), wait=5)
+    time.sleep(0.5); plt_set(a, 34, 0x3c, 0)
+    check("...and A's next mute syncs", lambda: [plt(p, 34, 0x3c) for p in ps], lambda: [0] * len(ps), wait=5)
+    time.sleep(1.6); plt_set(a, 34, 0x3c, 1); plt_set(a, 40, 0x3c, 1)
+    check('...all on again', lambda: [pl_props(p) for p in rest], lambda: [pl_props(a)] * len(rest), wait=5)
+
+# How tall tracks are and which groups are collapsed: each person's own, and still theirs after a reload.
+def pl_view(p, t): r = p.r(arr(p) + t * 0x114, 0x114); return struct.unpack_from('<fi', r, 0x34) + (r[0xe4],)
+def t_pl_view():
+    ps = everyone(); rest = ps[1:]; pos = os.path.getsize(LOG)
+    before = [pl_view(p, 45) for p in rest]
+    a.w(arr(a) + 45 * 0x114 + 0x34, struct.pack('<fi', 2.0, 80)); plt_set(a, 45, 0xe4, 0)
+    b.w(arr(b) + 46 * 0x114 + 0x34, struct.pack('<fi', 0.5, -40)); plt_set(b, 46, 0xe4, 0)
+    b.call(F(b, 0xe39560), b.q(b.g(F(b, PLFORM)))); time.sleep(2.5)
+    check("playlist track height, size lock, collapsed: not sent", lambda: [pl_view(p, 45) for p in rest], lambda: before, wait=0)
+    check('...no edit went out', lambda: [l for p in (A, B, C) if p for l in log_since(pos, p) if 'META sent pl' in l], lambda: [], wait=0)
+    engine_cmd(B, GUI_RESYNC)
+    check('...B reloads the project', lambda: logged(pos, B, 'PROJECT settled', 40), lambda: True, wait=0)
+    check('...and keeps its own', lambda: (pl_view(b, 45), pl_view(b, 46)), lambda: (before[0], (0.5, -40, 0)), wait=5)
+    a.w(arr(a) + 45 * 0x114 + 0x34, struct.pack('<fi', 1.0, -16)); plt_set(a, 45, 0xe4, 1)
+    b.w(arr(b) + 46 * 0x114 + 0x34, struct.pack('<fi', 1.0, -16)); plt_set(b, 46, 0xe4, 1)
+
 def t_chan_order():
     cs = chans(a)
     for i, c in enumerate(cs): a.w(c + 0x32c, bytes([i == len(cs) - 1]))
@@ -1225,7 +1373,7 @@ def shared_state(p):
             'routes': all_routes(p), 'mixer volumes': [rec_get(p, mix_id(t, 0x1fc0)) for t in range(1, n - 1)],
             'effects': [[(s, slot_plugin(p, t, s, 'st')) for s in range(slot_n(p, t) if new_lay(p) else 10) if has_plug(p, t, s)] for t in range(1, n - 1)],
             'effect slots': [slot_n(p, t) if new_lay(p) else 10 for t in range(n)],
-            'links': links(p), 'notes': [unsel(notes(p, pt)) for pt in range(1, 12)], 'clips': sorted(r[:16] for r in clips(p)[1])}
+            'links': links(p), 'playlist tracks': (pl_names(p, 40), pl_props(p)), 'notes': [unsel(notes(p, pt)) for pt in range(1, 12)], 'clips': sorted(r[:16] for r in clips(p)[1])}
 def slots_new(): return new_lay(a) and new_lay(b)               # (FL 26.2's effect slots on both)
 def slot_plugins():                                             # a few effects to move around
     if not slots_new(): return
@@ -1262,7 +1410,9 @@ def t_stress():
         arr = p.call(F(p, 0x12d16e0), pat, 0); rec = p.alloc(24); p.w(rec, bytes(r)); p.call(va(p, p.q(p.q(arr) + 8)), arr, rec)
         p.call(F(p, PATLENUPD), pat, 1)                               # as FL's own note editing: the pattern's length again
     def autoclip(p, k): p.call(F(p, 0x1191a50), mix_id(inner(p), 0x1fc0), 1, 0, 1, 1)
-    ops = [rename_ch, add_ch, del_ch, mute, mixname, vol, route, mixins, mixmove, fxmove, note, note, vol, mute, autoclip] + [slots, slots] * slots_new()
+    def plprop(p, k): plt_set(p, rnd.randrange(2, 30), rnd.choice(sorted(PLP.values())), rnd.randrange(2))
+    def plsolo(p, k): t = rnd.randrange(1, 30); pl_solo(p, t); time.sleep(0.1); pl_solo(p, t)
+    ops = [plprop, plprop, plsolo, rename_ch, add_ch, del_ch, mute, mixname, vol, route, mixins, mixmove, fxmove, note, note, vol, mute, autoclip] + [slots, slots] * slots_new()
     slot_plugins()
     n = int(os.environ.get('PULP_STRESS_OPS', '40'))
     for phase, who in (('A alone', (a,)), ('both', (a, b))):
@@ -1405,6 +1555,20 @@ def t_solo_song():
     check('soloed song: B\'s mutes are A\'s shared ones', lambda: mutes(b), lambda: [mixb(a, t, 0x1c) for t in range(mix_count(a))])
     a.call(F(a, SOLO), 3, 0, 2)
     check('soloed song: A unsolos to the same', lambda: mutes(a), lambda: mutes(b), wait=4)
+
+# The same for a song saved while soloed in the playlist (FL saves the flag and the solo's mutes, not the ones before).
+def t_pl_solo_song():
+    path = os.path.join(TMP, 'pulp_live_pl_soloed.flp'); ps = everyone(); rest = ps[1:]
+    pl_solo(a, 33); time.sleep(1); a.call(V(a, 'SAVEPROJ'), a.mkstr(path), 0); pl_solo(a, 33); time.sleep(1)
+    b.w(arr(b) + 47 * 0x114 + 0x34, struct.pack('<fi', 0.5, -40))   # (B's view of the song before, not of the next one)
+    pos = os.path.getsize(LOG)
+    open_song(a, A, path)
+    check('playlist-soloed song: the others opened it', lambda: [logged(pos, p, 'PROJECT settled') for p in (B, C) if p], lambda: [True] * len(rest), wait=40)
+    check('...A opened it soloed', lambda: (plt(a, 33, 0xd4), [t for t, on in enumerate(pl_ons(a), 1) if on]), lambda: (1, [33]), wait=3)
+    check('...the others have every track on, no solo', lambda: [(sum(pl_ons(p)), any(plt(p, t, 0xd4) for t in range(1, 501))) for p in rest], lambda: [(500, False)] * len(rest), wait=5)
+    check("...another song: B's track heights are that song's", lambda: pl_view(b, 47), lambda: pl_view(a, 47), wait=0)
+    pl_solo(a, 33)
+    check('...A unsolos to the same', lambda: pl_ons(a) == pl_ons(b), lambda: True, wait=4)
 
 # While the leader's project loads on a member, the member's clicks and keys are held off (they'd be lost to
 # the load) and a small popup says why; afterwards they get through again.
