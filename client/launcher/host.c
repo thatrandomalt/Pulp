@@ -142,7 +142,7 @@ static void hlog(const char *fmt, ...) {
     SYSTEMTIME t;
     FILE *f = NULL;
     va_list ap;
-    va_start(ap, fmt); vsprintf_s(a, sizeof(a), fmt, ap); va_end(ap);
+    va_start(ap, fmt); _vsnprintf_s(a, sizeof(a), _TRUNCATE, fmt, ap); va_end(ap);
     GetLocalTime(&t);
     GetTempPathA(MAX_PATH, path);
     strcat_s(path, MAX_PATH, "pulp_host.log");

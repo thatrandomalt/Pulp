@@ -1248,6 +1248,20 @@ target REC id, `+0x14` flags (8 internal, 4 MIDI, 2 smoothing), `+0x18` smoothin
   freed code, FL's "Execution of address ..." crash. Pulp's queue holds such tasks back (`main_busy`:
   stack walk with `RtlCaptureStackBackTrace`, anything not FL / Windows / Pulp; also while a mouse
   button is down).
+- The leader's project frees every plugin, so it has to wait like that too. Up to 26.12.18 project mode
+  (`g_projBusy`, set as the project arrives) skipped the check: a re-sync that came while Serum 2 had a menu
+  open loaded at once, and FL ended half a second after the load, as that menu's code returned (log: `WAIT ...
+  Serum2.vst3 is running`, `PROJECT received`, `WAIT over` 2 ms later, `PROJECT settled`, `WAIT ... Serum2.vst3
+  is running` again, nothing). Now it waits (`g_projWait` 2), `proj_poll` doesn't take the quiet for a finished
+  load, and input gets through meanwhile (`input_held`), or the user couldn't close that menu. Live: `busy_reload`.
+- **Exit code `0xC0000409` and no crash log or dump** is a fail-fast: nothing in the process can catch it. It is
+  either `abort()` in some module (a C++ plugin's unhandled exception) or the C runtime ending the process because a
+  bounded call (`sprintf_s`, `strcpy_s`...) got a text that doesn't fit. The second one was Pulp's: `net_status`
+  printed where everyone is (up to 600 bytes) into 256, so two people with long window titles ended the FL of
+  everyone who saw both. Texts from people, songs or files go through the `_TRUNCATE` forms (`_snprintf_s`...), and
+  `crt_misfit` (the runtime's invalid parameter handler, this DLL's own as the CRT is static) makes any call still
+  missed fail and log `CRT a text didn't fit its buffer, in pulp_engine.dll +<offset>...` instead. Live: `long_titles`.
+  Windows' Application event log (source "Application Error") names the module for the first kind.
 - A task still queued can be replaced in place (a newer state for the same unit, a peer's newer mute),
   so the main thread copies a task out of the queue as it takes it, under the queue lock. It used to
   copy it before its busy checks: a state replaced meanwhile was freed under it and the newer one lost.

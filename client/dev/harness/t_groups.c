@@ -509,6 +509,15 @@ int main(void) {
         CHECK(fl_line_cmp("26.1.7.5654", L"26.1.5.5613") > 0);
         CHECK(fl_line_cmp("27.0.0.1", L"26.9.9.9") > 0);
     }
+    {   // a text too long for its buffer: cut between characters; and where a bounded call is still misused, it fails
+        // instead of ending the process (exit code 0xC0000409: 26.12.18, two people with long window titles)
+        char u1[] = "ab\xC3\xA9", u2[] = "ab\xEF\xBD", u3[] = "ab\xC3", u4[] = "abc", u5[] = "", d[4] = "x";
+        utf8_trim(u1); utf8_trim(u2); utf8_trim(u3); utf8_trim(u4); utf8_trim(u5);
+        CHECK(!strcmp(u1, "ab\xC3\xA9") && !strcmp(u2, "ab") && !strcmp(u3, "ab") && !strcmp(u4, "abc") && !u5[0]);
+        _set_invalid_parameter_handler(crt_misfit);
+        CHECK(strcpy_s(d, sizeof(d), u1) != 0 && !d[0]);
+        CHECK(sprintf_s(d, sizeof(d), "%s", "too long") == -1 && !d[0]);
+    }
     printf(fails ? "FAIL (%d)\n" : "OK\n", fails);
     return fails;
 }

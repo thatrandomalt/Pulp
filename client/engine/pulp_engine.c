@@ -4508,11 +4508,22 @@ static void gui_log(const char *line) {
         if (strncmp(line, KEEP[i], strlen(KEEP[i])) == 0) { gui_push(GUI_LOG, line); return; }
 }
 
+// A UTF-8 text cut at a byte count: without the character it was cut in.
+static void utf8_trim(char *s) {
+    size_t n = strlen(s), i = n;
+    while (i && ((unsigned char)s[i - 1] & 0xC0) == 0x80) i--;            // to the last character's first byte
+    if (i && (unsigned char)s[i - 1] >= 0xC0) {
+        unsigned char c = (unsigned char)s[i - 1];
+        if (n - i + 1 < (size_t)(c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2)) s[i - 1] = 0;
+    }
+}
 // Any thread: the status the Pulp window shows (UTF-8); a change of state goes into its log too.
+// Where everyone is can be longer than it (two long window titles): cut to fit.
 static void net_status(int state, const char *fmt, ...) {
     char a[256], line[320];
     LONG was;
-    va_list ap; va_start(ap, fmt); vsprintf_s(a, sizeof(a), fmt, ap); va_end(ap);
+    va_list ap; va_start(ap, fmt); _vsnprintf_s(a, sizeof(a), _TRUNCATE, fmt, ap); va_end(ap);
+    utf8_trim(a);
     was = InterlockedExchange(&g_netState, state);
     sprintf_s(line, sizeof(line), "%d\t%s", state, a);
     EnterCriticalSection(&g_guiLock);
@@ -4636,6 +4647,7 @@ static void gui_command(HWND from, const COPYDATASTRUCT *cd) {
 static volatile LONG  g_inHook = 0;
 static volatile LONG  g_projBusy = 0;          // project mode
 static volatile LONG  g_projRemote = 0;        // member: loading the leader's project
+static volatile LONG  g_projWait = 0;          // its load is queued (1) / waits for a plugin's menu, drag or dialog (2)
 static volatile LONG  g_projExpectCh = 0;      //   how many channels its file has (do_projload; 0 = not known)
 static int            g_projShortLoads = 0;    //   loads of it in a row that FL ended with most channels missing
 static volatile DWORD g_resyncAt;              // (resync)
@@ -5379,6 +5391,7 @@ static void on_project_load(const char *m) {
         }
     }
     q.path = (char *)_wcsdup(path);
+    InterlockedExchange(&g_projWait, 1);
     enqueue(&q);
 }
 
@@ -5397,6 +5410,7 @@ static void proj_poll(DWORD now) {
     static uint64_t sig = 0;
     static DWORD sigSince = 0, lastRescan = 0;
     int k, n, t, s, p;
+    if (g_projWait) { g_projSince = sigSince = now; return; }          // not begun: nothing to settle yet
     if (fl_loading() || g_inHook) { sigSince = now; return; }          // don't touch FL mid-load
     if (now - lastRescan > 500) { rescan(); lastRescan = now; }
     for (k = 0; k < g_nslot; k++) g_slots[k].last = read_value(g_slots[k].id);
@@ -6268,8 +6282,8 @@ static int focus_label(char *out, int cap) {
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) { pat = 0; }
         if (pat >= 1 && pat < MAX_PAT) {
-            if (nm[0]) swprintf_s(c + o, 200 - o, L" \x00B7 %s", nm);
-            else swprintf_s(c + o, 200 - o, L" \x00B7 Pattern %d", pat);
+            if (nm[0]) _snwprintf_s(c + o, 200 - o, _TRUNCATE, L" \x00B7 %s", nm);     // (a long channel name leaves little room)
+            else _snwprintf_s(c + o, 200 - o, _TRUNCATE, L" \x00B7 Pattern %d", pat);
         }
     }
     return WideCharToMultiByte(CP_UTF8, 0, c, -1, out, cap, NULL, NULL) > 1;
@@ -8494,7 +8508,7 @@ static int main_busy(char *why, int cap) {
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)f[i], &m) ||
             !module_is_plugin(m)) continue;
         GetModuleFileNameW(m, p, MAX_PATH);
-        sprintf_s(why, cap, "%S is running (its menu, drag or dialog)", base_name(p));
+        _snprintf_s(why, cap, _TRUNCATE, "%S is running (its menu, drag or dialog)", base_name(p));
         return 1;
     }
     return 0;
@@ -8512,7 +8526,10 @@ static void drain_queue_mainthread(void) {
         it = g_q[g_qh];
         LeaveCriticalSection(&g_qLock);
         if (g_taskWnd && (fl_presets_loading() || fl_loading())) strcpy_s(why, sizeof(why), "FL is loading something");
-        else if (!g_taskWnd || g_projBusy || !calls_plugins(it.type) || !main_busy(why, sizeof(why))) why[0] = 0;
+        // (project mode only drops tasks, below, but for the load itself: it frees every plugin, so also the one whose
+        // menu is open. FL died when that menu's code came back to it)
+        else if (!g_taskWnd || (g_projBusy && it.type != T_PROJLOAD) || !calls_plugins(it.type) || !main_busy(why, sizeof(why))) why[0] = 0;
+        else if (it.type == T_PROJLOAD) InterlockedExchange(&g_projWait, 2);
         if (why[0]) {
             if (!waitSince) { waitSince = GetTickCount(); logmsg("WAIT Pulp's queued changes held back: %s", why); }
             SetTimer(g_taskWnd, BUSY_TIMER, BUSY_RETRY_MS, NULL);
@@ -8533,6 +8550,7 @@ static void drain_queue_mainthread(void) {
             continue;
         }
 
+        if (it.type == T_PROJLOAD) InterlockedExchange(&g_projWait, 0);
         g_runType = it.type; g_runUnit = it.type == T_PARAM ? (LONG)it.id : it.unit; g_runA = it.a; g_runB = it.b;
         g_runAt = GetTickCount() | 1;
         if (it.type != T_PARAM) {
@@ -8699,7 +8717,7 @@ static int host_saving(void) {
     return u && (LONG)(GetTickCount() - u) < 0;
 }
 // Clicks and key presses don't reach FL now: the host saves, or the leader's project is loading here.
-static int input_held(void) { return host_saving() || member_reloading(); }
+static int input_held(void) { return host_saving() || (g_projWait != 2 && member_reloading()); }   // (2: they have to close that menu)
 // ... except in a dialog FL shows meanwhile (a message box, a missing plugin's warning): it needs its answer.
 static int input_to_dialog(HWND h) {
     char c[32];
@@ -11459,6 +11477,7 @@ static int temp_project_rescue(const wchar_t *cur) {
     {
         QItem q; memset(&q, 0, sizeof(q));
         q.type = T_PROJLOAD; q.mode = 1; q.path = (char *)_wcsdup(flp);
+        InterlockedExchange(&g_projWait, 1);
         enqueue(&q);
     }
     return 1;
@@ -13793,10 +13812,26 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+// The C runtime's answer to a text that doesn't fit its buffer (sprintf_s, strcpy_s...) is to end the process, FL and
+// the user's work with it: exit code 0xC0000409, no crash log. This DLL has the runtime to itself, so here the call
+// fails instead (an empty text; sprintf_s gives -1) and the log says where.
+static void crt_misfit(const wchar_t *expr, const wchar_t *fn, const wchar_t *file, unsigned line, uintptr_t res) {
+    static volatile LONG n = 0;
+    void *f[8];
+    USHORT i, k;
+    char w[200] = "";
+    (void)expr; (void)fn; (void)file; (void)line; (void)res;
+    if (InterlockedIncrement(&n) > 20) return;
+    k = RtlCaptureStackBackTrace(1, 8, f, NULL);
+    for (i = 0; i < k; i++) _snprintf_s(w + strlen(w), sizeof(w) - strlen(w), _TRUNCATE, " +%llx", (unsigned long long)((char *)f[i] - (char *)g_hinst));
+    logmsg("CRT a text didn't fit its buffer, in pulp_engine.dll%s", w);
+}
+
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         g_hinst = h;
+        _set_invalid_parameter_handler(crt_misfit);
         DisableThreadLibraryCalls(h);
         splash_hook_install();
         InitializeCriticalSection(&g_sendLock);

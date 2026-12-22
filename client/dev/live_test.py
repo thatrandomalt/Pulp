@@ -781,6 +781,7 @@ def t_mute_fast():
     check('mute (shared)', lambda: mixb(b, t, 0x18), lambda: 0, wait=4)
     pos = os.path.getsize(LOG); a.call(F(a, MUTE), t, 1); t0 = time.time()
     while mixb(b, t, 0x18) != 1 and time.time() - t0 < 4: pass
+    time.sleep(0.05)                                            # (FL's fade ends later, not before Pulp has read its own apply back)
     b.w(mix_rec(b, t) + 0x18, b'\x00')                          # as if FL's fade had swallowed the unmute
     check('swallowed unmute applied again', lambda: (mixb(a, t, 0x18), mixb(b, t, 0x18)), lambda: (1, 1), wait=3)
     check('...and logged', lambda: any('MUTE track %d ended up muted' % t in l for l in log_since(pos, B)), lambda: True)
@@ -1894,6 +1895,47 @@ def t_fx_slots_join():
     slot_perm(a, t, list(range(1, 14)) + [0] + list(range(14, 25)), 10)
     check("...A's delete and 4 fewer reach C", lambda: [st(b)[0], st(c)[0], any(st(c)[1])], lambda: [10, 10, False], wait=8)
     check('...nobody was out of step', lambda: [l[:160] for l in log_since(pos, A) + log_since(pos, B) + log_since(pos, C) if 'out of step' in l], lambda: [], wait=0)
+
+# The leader's project comes while a plugin's own menu, drag or dialog is open on a member (here: a message box the probe
+# opened, its code under it on the main thread just the same). Loading it then would free the plugin that is still running
+# (up to 26.12.18: FL died as that menu closed). It waits, clicks get through meanwhile, and what others did isn't lost.
+def t_busy_reload():
+    import ctypes
+    u = ctypes.windll.user32
+    box = ctypes.cast(u.MessageBoxW, ctypes.c_void_p).value       # (user32 is at the same address in every process)
+    text, title = b.mkstr('Pulp test: closes by itself'), b.mkstr('Pulp busy test')
+    th = threading.Thread(target=lambda: b.call(va(b, box), 0, text, title, 0), daemon=True); th.start()
+    def dlg(): return u.FindWindowW('#32770', 'Pulp busy test')
+    t0 = time.time()
+    while not dlg() and time.time() - t0 < 5: time.sleep(0.05)
+    pos = os.path.getsize(LOG)
+    engine_cmd(B, 8)
+    check('busy plugin: the leader\'s project reaches B', lambda: logged(pos, B, 'PROJECT received', 15), lambda: True, wait=0)
+    i = mix_id(9, 0x1fc0); rec_set(a, i, (rec_get(a, i) + 1111) % 12800); time.sleep(3)
+    check('...and waits while the plugin is busy', lambda: any('PROJECT opened' in l for l in log_since(pos, B)), lambda: False, wait=0)
+    p2 = os.path.getsize(LOG)
+    main_b = next(w[1] for w in fl.windows((B,)) if w[2] == 'TFruityLoopsMainForm')
+    u.PostMessageW(main_b, 0x0100, 0x87, 1); u.PostMessageW(main_b, 0x0101, 0x87, 0xC0000001); time.sleep(0.5)
+    check('...the user can close it: input isn\'t held off', lambda: any('held off a change' in l for l in log_since(p2, B)), lambda: False, wait=0)
+    u.PostMessageW(dlg(), 0x0010, 0, 0); th.join(10)
+    check('...then it loads', lambda: logged(pos, B, 'PROJECT settled', 40), lambda: True, wait=0)
+    check('...with what A did meanwhile', lambda: rec_get(b, i), lambda: rec_get(a, i), wait=6)
+
+# Two people with very long window titles: the status line doesn't fit its buffer (up to 26.12.18 that ended FL at once,
+# exit code 0xC0000409 and no dump). Letters of two and three bytes: cut between them, not inside one.
+def t_long_titles():
+    import ctypes
+    pos = os.path.getsize(LOG)
+    xs = [RawWs('raw-%d-%d' % (k, os.getpid()), 'Raw%d' % k) for k in range(2)]
+    for x in xs: x.pump(0.5)
+    for n in (60, 95):                                          # both sizes: over it with three people, with one
+        for k, x in enumerate(xs): x.send({'t': 'op', 'op': {'kind': 'focus', 'w': 'Mixer - ' + ('\u00e9' if k else 'x\uff5c')[:n] * (n // (1 if k else 2))}})
+        time.sleep(1.5)
+    for x in xs: x.pump(0.3); x.close()
+    alive = lambda pid: any(q[0] == pid for q in fl.windows((pid,)))
+    check('long window titles: every FL is still there', lambda: [alive(x) for x in (A, B)], lambda: [True, True], wait=0)
+    check('...the status shows them, cut to fit', lambda: any('Raw0: Mixer - x' in l for l in log_since(pos, A)), lambda: True, wait=3)
+    check('...and nothing had to be stopped', lambda: [l[:160] for l in log_since(pos, A) + log_since(pos, B) if 'CRT ' in l], lambda: [], wait=0)
 
 if __name__ == '__main__':
     T = {k[2:]: v for k, v in list(globals().items()) if k.startswith('t_')}
