@@ -203,7 +203,8 @@ Track 0 is Master, 1..n-2 are inserts, n-1 is "Current".
 | `+0x118`, `+0x158`, `+0x1c0` | per-track objects; each holds the track index (at `+8`, `+8`, `+0x1c`) |
 | `+0x370`, `+0x378` | ints set to -1 when a track is deleted |
 | `+0x394` | sends: 502 x {int level (12800 = 100%), byte on} |
-| `+0x134c` | 10 effect slot objects (each knows its slot at `+0x134`) |
+| `+0x134c` | effect slot objects: 10, since FL 26.2 25 (each knows its track at `+0x130`, its slot at `+0x134`) |
+| `+0x1568` | FL 26.2: how many of them the track shows, 1..25 (FLP event 53, a byte per track) |
 
 ### Functions
 - **`sub_127CEE0(n)` set count.** Runs under `SONGLOCK`, clamps n to 3..502. Tracks that come into use
@@ -258,6 +259,39 @@ fresh record became Current (19). Deleting those two put the first deleted recor
 part, made the second the new Current, and moved everything back. So, comparing only tracks 1..n-2
 (Master and Current never move), insert and delete each show up as exactly their new or missing
 identities.
+
+### Effect slots (FL 26.2: up to 25 per track)
+Every track has all 25 slot objects in place; it shows the first `+0x1568`. All of FL's slot editing comes down to
+two functions (VAs: 26.2.2; both missing in 26.1, so optional rows in `fl_addrs.h`):
+- **`SLOTCNT` `sub_129A6D0(track, count)`** clamps to 1..25, empties each slot it adds or drops
+  (`sub_129A620`: plugin gone, on = 1, mix = 12800), writes the count, refreshes the mixer if the track is focused.
+- **`SLOTPERM` `sub_12A0720(int from[25], undo)`** reorders the objects of the **focused** track (`MIXFOCUS`): new
+  slot i gets old `from[i]`, for i < count. Then the automation links, but only those of the track of the slot in
+  `SLOTSEL` (`*0x15E2C38`, the slot whose menu was opened last; `sub_12A0660`). A caller for another track has to
+  point both at it.
+- On top of them: insert at s (`InsertFxSlotMenuClick` -> `sub_12A0C40`: count + 1, the last object to s), delete
+  (`sub_12A0A30`: the object to the end, count - 1), drag (`sub_12A0DD0(from, to)`), Move up / down and Shift + wheel
+  (`sub_12A0940`: a swap). How many slots a new track gets is each person's own option (`sub_12683A0`).
+- Param ids already had room for 64 slots; `sub_12A0660` skips ids with a sub of 0x1f40..0x273f, which are the
+  track's own (they carry slot 0's bits). `fx_rebase_id` does the same.
+
+Pulp up to 26.12.18 knew 10 slots. Slots 11..25 didn't sync, and `mix_tid` was the lowest of the first ten objects:
+dragging that one below them made the track look deleted and inserted again, on everyone else's FL with its plugins
+gone. Now (engine "effect slots"):
+- `fx_struct` (part of `mix_struct`, so everything that waits for a pending track change waits for a slot change
+  too) compares each track's object order and count with what it last saw and sends
+  `{"kind":"fx.struct","trk":T,"n":<count>[,"perm":[25]]}`. The end state is enough: insert, delete and drag are one op.
+- `do_fxstruct` grows the count to all it touches, reorders, sets the count. Nothing is reloaded.
+- It counts as a mixer structure change (`SC_MIX`): an op it crossed re-syncs, someone's older param or plugin state
+  moves to its slot's new place (`ScEnt.fx`), or is dropped if the slot was deleted.
+- A host on FL 26.1 has none of this (`g_hostOldFx`, from its hello): moves then go out as plugin states, and what a
+  member puts into slot 11+ stays on the FLs that have one.
+- The digest's mixer part has the counts.
+- Known limit, only with a host on 26.1: an effect moved within `ABSORB_MS` (2 s) of someone else's load of it stays
+  in its old slot too on the 26.1 FLs (the emptied slot counts as part of that load).
+- FL's Move up / down (`0x1233B30` in 26.1.7) moves the **focused** track's slots on 26.2, not `CURSLOT`'s track.
+- Live: `fx_slots`, and random slot edits in `stress` / `stress_both`; after 80 of those from two FLs at once, the
+  three saved projects were the same byte for byte (below).
 
 ### How Pulp syncs it (engine "mixer track structure" section)
 - `do_struct` (main thread, every 500 ms, and at once when the poll thread sees the layout change)
@@ -1618,3 +1652,37 @@ Hidden while FL is minimized or Show cursors is off, and where another window co
   step, the other hung inside FL's loader.
 - `live_test.py` takes a third FL as C (`mk.C`, "I am C"); `ini_for(pid, ...)` writes pulp.ini, has that FL
   alone read it again (GUI_SETTINGS), and puts the file back.
+
+## 13. What FL 2026 added to a project, and how to find what Pulp misses
+
+### Finding it
+- FL ships its change log: `WhatsNew.rtf` in the install folder.
+- **The exact test:** make an edit on A, save both (`SAVEPROJ` through the probe), compare the events (`flp.py`). With
+  nothing out of step, A's and B's projects differ only in event 237 (work time), 67 (current pattern), 212 (window
+  positions), 132 (selected channel) and the clip ids inside 233. Anything else is something Pulp doesn't sync.
+- FL 26's extended event ids (escape 172): `0xC0000101` version string, `0xC0000102` key names, `0x100` / `0xC0000100`
+  FL Cloud backup on / its id (each person's own). `0x40000100`..`0x40000104` are known to the reader, not written yet.
+
+### Checked, 26.1.7 to 26.2.2
+| New in FL | Where it is | Pulp |
+|---|---|---|
+| 25 effect slots, added / deleted / moved (26.2) | mixer record, event 53 | `fx.struct` (section 4) |
+| Names for piano roll keys (26.1) | channel `+0x764` (26.2: `+0x768`), event `0xC0000102` | `meta.set` "ch", field "kn" |
+| Per-clip pan (26.1), pitch, gain, stretch | the clip record, all of it | was synced (whole records) |
+| Absolute routing (26.2) | native plugins: a param and the state; VSTs: wrapper record 31 | was synced; FL renumbers it alike on every FL when tracks move |
+| Sampler loop region / crossfade (25.2) | the channel's own events (its `.fst` has the project's: one writer, `sub_EF2950`) | with the state, when someone worked in the channel's window |
+| "Automation clips reset remote controls" (26.1) | a byte global (`*0x15ED190` in 26.2.2) the project's saver and loader don't touch | each person's own FL option |
+| Slot count for new tracks (26.2) | FL's options | each person's own; a new track gets the count of the FL that made it |
+
+### Key names
+- Channel `+0x768` (26.1: `+0x764`, not +8 like its neighbours): a Delphi dictionary key -> string. Items at its
+  `+8`: 16 bytes `{ hash (-1 free), key, string }`, the array's length at -8.
+- `KEYNAME` `sub_898910(dict, key, name)` sets one, `KEYDEL` `sub_8987D0(dict, key)` removes one: found by FL's rename
+  code calling one after the other (the functions themselves are generic code that exists three times).
+- Renaming a key isn't work in the channel's plugin, so its state never went out for it; as a field of the channel's
+  name and color it goes without reloading the plugin.
+
+### Not synced, older than FL 2026
+- Playlist tracks (event 238, record `+0x2c`): mute (`+0x3c`), icon (`+0x30`), height (`+0x34`), locked height
+  (`+0x38`), lock to content (`+0x3d`), grouped (`+0x3e`), collapsed (`+0xe4`), performance settings (`+0x40`..`+0x57`).
+  Mute needs what the mixer's has first: the playlist's solo mutes the other tracks.

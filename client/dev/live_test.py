@@ -5,6 +5,7 @@
 # PULP_TEST_URL=<host:port of the server A and B are in> (default localhost:8080): reconnects, host controls' raw client.
 import sys, os, re, time, struct, math, threading
 import fl
+from flp import events
 from mk import *
 
 sys.stdout.reconfigure(errors='replace')                     # project names the console can't show
@@ -1198,13 +1199,19 @@ def t_arr_many():                                               # playlist track
     while arr_count(a) > n0: a.call(V(a, 'DELARR'), arr_count(a) - 1, 1, 0); time.sleep(0.6)
     check('...back to %d on both' % n0, lambda: arr_count(b), lambda: n0, wait=10)
 
+def fx_down(p, t, s):                                           # FL's Move down (26.2: of the focused track), no undo step
+    foc = p.a(V(p, 'MIXFOCUS')); f0 = p.d(foc)
+    p.w(foc, struct.pack('<i', t)); p.w(p.g(F(p, CURSLOT)), struct.pack('<Q', fx_slot(p, t, s))); p.call(F(p, 0x1233b30), 1, 0)
+    p.w(foc, struct.pack('<i', f0))
 def t_slot_move():
     t = 4
-    if not (has_plug(a, t, 0) and has_plug(a, t, 1)): print('   (track %d needs effects in slots 0 and 1: skipped)' % t); return
+    for i, f in ((0, os.path.join(fl_dir(), r'Data\Patches\Plugin database\Effects\Dynamics\Fruity Limiter.fst')), (1, FD3_FST)):
+        if not has_plug(a, t, i): a.call(V(a, 'LOADPRESET'), a.mkstr(f), 48, fx_slot(a, t, i), 1)
+    check('effect move: two effects to move', lambda: [has_plug(b, t, i) for i in (0, 1)], lambda: [1, 1], wait=12)
     pos = os.path.getsize(LOG)
-    a.w(a.g(F(a, CURSLOT)), struct.pack('<Q', fx_slot(a, t, 0)))
-    a.call(F(a, 0x1233b30), 1, 0)                                     # move it to slot 1, no undo step
-    check('effect moved down in A', lambda: [slot_plugin(a, t, s, 'a') for s in range(3)], lambda: [slot_plugin(b, t, s, 'b') for s in (1, 0, 2)], wait=0)
+    was = [slot_plugin(a, t, s, 'a') for s in range(3)]
+    fx_down(a, t, 0)
+    check('effect moved down in A', lambda: [slot_plugin(a, t, s, 'a') for s in range(3)], lambda: [was[1], was[0], was[2]], wait=0)
     check('effect move: B\'s slots', lambda: [slot_plugin(a, t, s, 'a') for s in range(3)], lambda: [slot_plugin(b, t, s, 'b') for s in range(3)], wait=15)
     check('effect move: not a track delete', lambda: [l for l in log_since(pos, A) if 'MIX tracks changed' in l], lambda: [])
     check('effect move: links follow', lambda: links(a), lambda: links(b), wait=10)
@@ -1215,8 +1222,20 @@ def shared_state(p):
     n = mix_count(p)
     return {'channels': chan_names(p), 'mixer names': [mix_name(p, t) for t in range(n)], 'mutes': mutes(p),
             'routes': all_routes(p), 'mixer volumes': [rec_get(p, mix_id(t, 0x1fc0)) for t in range(1, n - 1)],
-            'effects': [[slot_plugin(p, t, s, 'st') for s in range(3)] for t in range(1, n - 1)],
+            'effects': [[(s, slot_plugin(p, t, s, 'st')) for s in range(slot_n(p, t) if new_lay(p) else 10) if has_plug(p, t, s)] for t in range(1, n - 1)],
+            'effect slots': [slot_n(p, t) if new_lay(p) else 10 for t in range(n)],
             'links': links(p), 'notes': [unsel(notes(p, pt)) for pt in range(1, 12)], 'clips': sorted(r[:16] for r in clips(p)[1])}
+def slots_new(): return new_lay(a) and new_lay(b)               # (FL 26.2's effect slots on both)
+def slot_plugins():                                             # a few effects to move around
+    if not slots_new(): return
+    for t, s in ((2, 0), (3, 1), (4, 0), (4, 2), (5, 9)):
+        if t < mix_count(a) - 1 and s < slot_n(a, t) and not has_plug(a, t, s): a.call(V(a, 'LOADPRESET'), a.mkstr(FD3_FST), 48, fx_slot(a, t, s), 1)
+    time.sleep(4)
+def slot_edit(p, t, rnd):                                       # one slot of t dragged, added (at a random place) or deleted
+    n = slot_n(p, t); q = list(range(25)); what = rnd.choice(('drag', 'drag', 'add', 'del'))
+    if what == 'add' and n < 25: p.call(V(p, 'SLOTCNT'), t, n + 1); q.insert(rnd.randrange(n + 1), q.pop(n)); slot_perm(p, t, q)
+    elif what == 'del' and n > 2: q.insert(n - 1, q.pop(rnd.randrange(n))); slot_perm(p, t, q, n - 1)
+    else: q.insert(rnd.randrange(n), q.pop(rnd.randrange(n))); slot_perm(p, t, q)
 def t_stress():
     import random
     rnd = random.Random(int(os.environ.get('PULP_STRESS_SEED', '7')))
@@ -1234,14 +1253,16 @@ def t_stress():
     def fxmove(p, k):
         full = [t for t in range(1, mix_count(p) - 1) if has_plug(p, t, 0)]
         if not full: return
-        t = rnd.choice(full); p.w(p.g(F(p, CURSLOT)), struct.pack('<Q', fx_slot(p, t, 0))); p.call(F(p, 0x1233b30), 1, 0)
+        fx_down(p, rnd.choice(full), 0)
+    def slots(p, k): slot_edit(p, inner(p), rnd)
     def note(p, k):
         r = bytearray(src); struct.pack_into('<I', r, 0, rnd.randrange(64) * 24); struct.pack_into('<H', r, 6, rnd.randrange(len(chans(p))))
         pat = rnd.randrange(1, 12)
         arr = p.call(F(p, 0x12d16e0), pat, 0); rec = p.alloc(24); p.w(rec, bytes(r)); p.call(va(p, p.q(p.q(arr) + 8)), arr, rec)
         p.call(F(p, PATLENUPD), pat, 1)                               # as FL's own note editing: the pattern's length again
     def autoclip(p, k): p.call(F(p, 0x1191a50), mix_id(inner(p), 0x1fc0), 1, 0, 1, 1)
-    ops = [rename_ch, add_ch, del_ch, mute, mixname, vol, route, mixins, mixmove, fxmove, note, note, vol, mute, autoclip]
+    ops = [rename_ch, add_ch, del_ch, mute, mixname, vol, route, mixins, mixmove, fxmove, note, note, vol, mute, autoclip] + [slots, slots] * slots_new()
+    slot_plugins()
     n = int(os.environ.get('PULP_STRESS_OPS', '40'))
     for phase, who in (('A alone', (a,)), ('both', (a, b))):
         for k in range(n):
@@ -1271,6 +1292,7 @@ def t_stress():
 # structure count, FL2026-internals.md). Converging may take one reload of the leader's project.
 def t_stress_both():
     import random
+    slot_plugins()
     src = next(iter(notes(a, 1)), bytes(24))
     def answerer(pid, secs=4):                               # split's message boxes (one channel: "makes no sense";
         def run():                                           # else its question): their first button
@@ -1302,6 +1324,7 @@ def t_stress_both():
                lambda k: rec_set(p, mix_id(inner(), 0x1fc0), rnd.randrange(12800)),
                lambda k: mix_insert(p, inner()),
                lambda k: mix_move(p, rnd.randrange(2, mix_count(p) - 2), rnd.choice((-1, 1))),
+               lambda k: slots_new() and slot_edit(p, inner(), rnd),
                lambda k: note(), lambda k: note(),
                lambda k: (closer(pid), patop(p, 0x118, rnd.randrange(1, 10), 0, 0, 0, 0)),          # pattern insert
                lambda k: (closer(pid), patop(p, 0xe8, one(rnd.randrange(1, 10)), 0, 0, 0, 0)),      # clone
@@ -1769,6 +1792,108 @@ def t_three_join():
     check("...B's new plugin reaches A and C", lambda: (has_plug(a, t, s), has_plug(c, t, s)), lambda: (1, 1), wait=15)
     time.sleep(35)
     check("...C isn't reloaded after joining", lambda: logged(pos, C, 'twice in a row'), lambda: False, wait=0)
+
+# FL 26.2's effect slots (up to 25 a track): added, deleted and dragged around on A with FL's own functions, B (and C)
+# do the same: the same slots with the same plugins, nothing reloaded, and the track is still the same track.
+SLOTN = 0x1568                                                  # slots shown, from mix_rec (26.2 only)
+def slot_n(p, t): return p.d(mix_rec(p, t) + SLOTN)
+def slot_perm(p, t, perm, n=None):                              # reorder t's slots (new -> old), as a drag does; n: then this many
+    foc = p.a(V(p, 'MIXFOCUS')); sel = p.q(p.a(V(p, 'SLOTSEL'))); f0 = p.d(foc)
+    p.w(foc, struct.pack('<i', t)); p.w(sel, struct.pack('<Q', fx_slot(p, t, 0)))
+    buf = p.alloc(100); p.w(buf, struct.pack('<25i', *perm)); p.call(V(p, 'SLOTPERM'), buf, 0)
+    if n: p.call(V(p, 'SLOTCNT'), t, n)
+    p.w(foc, struct.pack('<i', f0))
+def t_fx_slots():
+    if not new_lay(a) or not new_lay(b): print('   (needs FL 26.2 on A and B: skipped)'); return
+    ps = [p for p in (a, b, c) if p]
+    t = next(t for t in range(2, 40) if all(slot_n(p, t) == 10 and not any(has_plug(p, t, s) for s in range(10)) for p in ps))
+    def same(name, f, wait=8): check(name, lambda: [f(p) for p in ps[1:]], lambda: [f(a)] * (len(ps) - 1), wait=wait)
+    LIM = os.path.join(fl_dir(), r'Data\Patches\Plugin database\Effects\Dynamics\Fruity Limiter.fst')
+    tid = fx_slot(b, t, 0)
+    a.call(V(a, 'SLOTCNT'), t, 14)
+    same('effect slots: 4 more on a track', lambda p: slot_n(p, t))
+    a.call(V(a, 'LOADPRESET'), a.mkstr(LIM), 48, fx_slot(a, t, 12), 1)
+    a.call(V(a, 'LOADPRESET'), a.mkstr(FD3_FST), 48, fx_slot(a, t, 0), 1)
+    same('...a plugin in slot 13 and one in slot 1', lambda p: [has_plug(p, t, s) for s in range(14)], 12)
+    i = fx_id(t, 12, 3); rec_set(a, i, 1000)
+    same('...slot 13\'s knob', lambda p: rec_get(p, i))
+    i = 0x70000000 + (((t << 6) | 12) << 16) + 0x1f01; rec_set(a, i, 6400)
+    same('...slot 13\'s mix level', lambda p: rec_get(p, i))
+    time.sleep(3); pos = os.path.getsize(LOG)
+    slot_perm(a, t, [12] + [s for s in range(25) if s != 12])   # dragged to the top
+    same('slot 13 dragged to the top', slot_names_of(t))
+    same('...its mix level went with it', lambda p: [rec_get(p, 0x70000000 + (((t << 6) | s) << 16) + 0x1f01) for s in (0, 1, 12)])
+    check('...its knob too', lambda: rec_get(b, fx_id(t, 0, 3)), lambda: 1000)
+    time.sleep(3)
+    check('...nothing was reloaded for it', lambda: [l for p in (B, C) if p for l in log_since(pos, p) if 'PLUG applied' in l or 'PROJECT received' in l], lambda: [], wait=0)
+    i = fx_id(t, 0, 3); rec_set(b, i, 2000)
+    same('...and B\'s edits of it reach A at its new place', lambda p: rec_get(p, i))
+    # deleted: the slot goes to the end and one fewer shows (FL's "delete effect slot")
+    slot_perm(a, t, [s for s in range(14) if s != 1] + [1] + list(range(14, 25)), 13)
+    same('slot 2 deleted, its plugin with it', lambda p: (slot_n(p, t), slot_names_of(t)(p)))
+    slot_perm(b, t, [1, 0] + list(range(2, 25)))
+    same('B swaps two: A follows', slot_names_of(t))
+    # the track's lowest slot object moved past slot 10: Pulp took it for another track (deleted and inserted again)
+    n0 = [mix_count(p) for p in ps]; pos = os.path.getsize(LOG); low = min(range(10), key=lambda s: fx_slot(a, t, s))
+    q = list(range(25)); q.insert(12, q.pop(low)); slot_perm(a, t, q)
+    same('its first slot dragged below the tenth', slot_names_of(t))
+    check('...no track was deleted for it', lambda: ([mix_count(p) for p in ps], [l for l in log_since(pos, A) if 'MIX tracks changed' in l]), lambda: (n0, []), wait=0)
+    # a track inserted above: slots follow their track, and the new track's slot count is A's
+    mix_insert(a, 2, 1); a.call(V(a, 'SLOTCNT'), 2, 5)
+    same('a track inserted above with 5 slots', lambda p: (mix_count(p), slot_n(p, 2), slot_n(p, t + 1), slot_names_of(t + 1)(p)))
+    mix_delete(a, [2])
+    same('...and deleted', lambda p: (mix_count(p), slot_n(p, t), slot_names_of(t)(p)))
+    a.call(V(a, 'SLOTCNT'), t, 1)
+    same('down to one slot', lambda p: (slot_n(p, t), [has_plug(p, t, s) for s in range(13)]))
+    a.call(V(a, 'SLOTCNT'), t, 10)
+    same('...and back to ten', lambda p: slot_n(p, t))
+    check('effect slots: nothing out of step', lambda: [l for p in (B, C) if p for l in log_since(pos, p) if 'out of step' in l], lambda: [], wait=0)
+def slot_names_of(t): return lambda p: [plug_name(p, t, s) for s in range(slot_n(p, t))]
+def plug_name(p, t, s):                                         # the plugin's name as saved (event 201)
+    if not has_plug(p, t, s): return ''
+    f = os.path.join(TMP, 'slotname_%d.fst' % p.pid)
+    if os.path.exists(f): os.remove(f)
+    p.call(V(p, 'SAVEPRESET'), p.mkstr(f), 48, fx_slot(p, t, s), 1)
+    return next((bytes(v).decode('utf-16-le').strip(chr(0)) for e, v in events(open(f, 'rb').read()) if e == 201), '?')
+
+# Piano roll keys someone renamed on a channel (FL 26): the others see the names; no plugin is reloaded for it.
+def key_map(p, ch): return p.q(chans(p)[ch] + (0x768 if new_lay(p) else 0x764))
+def key_names(p, ch):
+    it = p.q(key_map(p, ch) + 8); r = {}
+    for k in range(p.d(it - 8) if it else 0):
+        h, key, w = struct.unpack('<iiQ', p.r(it + 16 * k, 16))
+        if h != -1 and w: r[key] = p.ustr(w)
+    return r
+def t_key_names():
+    ps = [p for p in (a, b, c) if p]
+    pos = os.path.getsize(LOG)
+    for k, n in ((60, 'Kick'), (62, 'Snare "tight"'), (64, 'H\u00e4t')): a.call(V(a, 'KEYNAME'), key_map(a, 0), k, a.mkstr(n))
+    check('key names: B and C see A\'s', lambda: [key_names(p, 0) for p in ps[1:]], lambda: [{60: 'Kick', 62: 'Snare "tight"', 64: 'H\u00e4t'}] * (len(ps) - 1), wait=6)
+    time.sleep(2.5)                                             # (changed on two FLs within META_CONFLICT_MS: the leader's stays)
+    b.call(V(b, 'KEYDEL'), key_map(b, 0), 62); b.call(V(b, 'KEYNAME'), key_map(b, 0), 60, b.mkstr('Kick 2'))
+    check('key names: B removes one and changes one', lambda: [key_names(p, 0) for p in ps], lambda: [{60: 'Kick 2', 64: 'H\u00e4t'}] * len(ps), wait=6)
+    time.sleep(2)
+    check('...no plugin was reloaded for it', lambda: [l for p in (A, B, C) if p for l in log_since(pos, p) if 'PLUG applied unit=ch 0/' in l], lambda: [], wait=0)
+    for k in (60, 64): a.call(V(a, 'KEYDEL'), key_map(a, 0), k)
+    check('key names: all removed', lambda: [key_names(p, 0) for p in ps], lambda: [{}] * len(ps), wait=6)
+
+# C leaves, A changes a track's slots meanwhile, C comes back: the same slots, and later slot edits still reach it.
+def t_fx_slots_join():
+    if not need_c() or not all(new_lay(p) for p in (a, b, c)): return
+    ps = (a, b, c)
+    t = next(t for t in range(2, 40) if all(slot_n(p, t) == 10 and not any(has_plug(p, t, s) for s in range(10)) for p in ps))
+    engine_cmd(C, 4); time.sleep(2)
+    a.call(V(a, 'SLOTCNT'), t, 14); a.call(V(a, 'LOADPRESET'), a.mkstr(FD3_FST), 48, fx_slot(a, t, 13), 1); time.sleep(3)
+    pos = os.path.getsize(LOG)
+    engine_cmd(C, 3, URL + '\n\nC')
+    check('effect slots, rejoin: C loads the project', lambda: logged(pos, C, 'PROJECT settled', 60), lambda: True, wait=0)
+    st = lambda p: (slot_n(p, t), [has_plug(p, t, s) for s in range(14)])
+    check('...14 slots, the plugin in the last one', lambda: [st(b), st(c)], lambda: [st(a)] * 2, wait=8)
+    slot_perm(c, t, [13] + list(range(13)) + list(range(14, 25)))
+    check("...C's drag to the top reaches A and B", lambda: [has_plug(p, t, 0) and not has_plug(p, t, 13) for p in ps], lambda: [True] * 3, wait=8)
+    slot_perm(a, t, list(range(1, 14)) + [0] + list(range(14, 25)), 10)
+    check("...A's delete and 4 fewer reach C", lambda: [st(b)[0], st(c)[0], any(st(c)[1])], lambda: [10, 10, False], wait=8)
+    check('...nobody was out of step', lambda: [l[:160] for l in log_since(pos, A) + log_since(pos, B) + log_since(pos, C) if 'out of step' in l], lambda: [], wait=0)
 
 if __name__ == '__main__':
     T = {k[2:]: v for k, v in list(globals().items()) if k.startswith('t_')}

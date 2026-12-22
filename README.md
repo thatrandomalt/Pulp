@@ -51,14 +51,15 @@ sell it, as long as you credit both Pulp and fckwader's flim (see [License](#lic
 | Every plugin parameter (generators and effects, FL's own and third-party VSTs) | |
 | Full plugin state (presets, wavetables, samples loaded inside a VST, ...), checked as soon as you stop working in the plugin's window | |
 | Tempo, swing and main pitch (the main volume is each person's own, unless the session turns it on: [Sync options](#sync-options)) | |
-| Mixer volume / pan / stereo separation / mute / built-in EQ; each effect slot's on/off and mix level | |
+| Mixer volume / pan / stereo separation / mute / built-in EQ; each effect slot's on/off and mix level (all 25 slots of FL Studio 26.2) | |
 | Mixer track names, colors and routing (sends on/off and send levels) | |
-| Inserting, deleting, trimming and moving mixer tracks (routing and automation follow the track); moving an effect up or down in a track (its effects reload on the other side) | |
-| Adding (anywhere in the list, cloning too), deleting and reordering channels; channel names and colors | |
+| Inserting, deleting, trimming and moving mixer tracks (routing and automation follow the track) | |
+| Effect slots: adding, deleting and dragging them around (FL Studio 26.2; in 26.1 an effect moved up or down reloads on the other side). A new track gets as many slots on everyone's side as in the FL that made it | |
+| Adding (anywhere in the list, cloning too), deleting and reordering channels; channel names and colors; your own names for piano roll keys (right-click a key > Rename) | |
 | Adding, replacing and removing mixer effects | |
 | Notes in every pattern; pattern names, colors and length (so new patterns too) | |
 | Inserting, cloning, deleting and splitting patterns (later patterns move along) | |
-| Playlist clips; playlist track names and colors | |
+| Playlist clips, with their own pan, pitch, gain and stretch; playlist track names and colors | |
 | Arrangements: adding, cloning, deleting and renaming them (everyone stays on their own arrangement and pattern, also when the leader's project is loaded again) | |
 | Playlist markers (including time signature markers); the project's time signature | |
 | Time signatures of single patterns (pattern menu) and piano roll markers | |

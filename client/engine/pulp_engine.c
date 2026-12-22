@@ -74,7 +74,7 @@ static wchar_t g_flBuild[32];      // FLEngine_x64.dll's file version
 // Struct layouts that moved between FL lines (fl_addrs_resolve picks by FL's version; FL2026-internals.md
 // "FL 26.2"): the mixer track record (its stride; every field +8 in 26.2), channel object fields past 0x32e
 // (+8), main form fields (+0x18). FL 26.1's by default.
-static struct { int mixStride, mix, ch, form; } g_lay = { 0x1478, 0, 0, 0 };
+static struct { int mixStride, mix, ch, form, nfx; } g_lay = { 0x1478, 0, 0, 0, 10 };   // nfx: effect slots per mixer track
 #define REC_RVA      (FLVA(REC) - IMG_BASE) // ProcessRECEvent(eventId, value, flags)
 #define MUTE_RVA     (FLVA(MUTE) - IMG_BASE) // setTrackEnabled(track, enabled: 1/0, -1 toggle)
 #define MIXARR_VA    FLVA(MIXARR)  // global: pointer to mixer track array (502 records, stride MIX_STRIDE)
@@ -96,7 +96,7 @@ static struct { int mixStride, mix, ch, form; } g_lay = { 0x1478, 0, 0, 0 };
 #define HASH_SIZE    (MAX_SLOTS * 2)
 #define MAX_PLUG_PARAMS 4096
 #define MAX_MIX      512
-#define MAX_FX_SLOTS 10
+#define MAX_FX_SLOTS 25             // (g_lay.nfx: 10 before FL 26.2)
 #define RESCAN_MS    2000
 
 // REC id layout (FL ProcessRECEvent; names from FL's own Shared\Python\Lib\midi.py):
@@ -163,6 +163,7 @@ static void arr_known_take(void);
 static int  arr_count(void);
 static char *arr_obj(int arr);
 static int g_haveSong;
+static volatile LONG g_projBusy;
 static int  project_for_another(const char *m);
 static void sync_opts_read(void);           // sync options (the session part, after the hello)
 static void sync_opts_role(int force);
@@ -202,7 +203,9 @@ static void meta_take_channel(int ch, uint64_t before);
 static void digest_tick(DWORD now);
 static void pat_len_recalc(int p);
 static void meta_remap(int type, const int *from, int n);
-static void slots_rebase(const int *chFrom, int nch, const int *mixFrom, int nmix);
+static void slots_rebase(const int *chFrom, int nch, const int *mixFrom, int nmix, int fxTrk, const signed char *fxFrom);
+static int  fx_count(int t);
+static void fx_show(int t, int s);
 static void notes_remap(const int *from, int n);
 static void chan_rebase(const int *from, int n);
 static void mix_known_take(void);
@@ -281,7 +284,8 @@ static HINSTANCE g_hinst = NULL;
 #define DELCHAN_FLAGS 3            // bit 2 = "already confirmed" (FL's menu sets it after its own dialog)
 #define RESOLVER_VA   FLVA(RESOLVER) // ResolveChannel(index, global, &obj): global 0 = index in the rack's filter group
 #define CHANLIST_VA   FLVA(CHANLIST) // global: pointer to channel list (items +8, count +0x10)
-#define MIX_SLOTS_OFF (g_lay.mix + 0x134c) // mixer track: 10 effect slot object pointers
+#define MIX_SLOTS_OFF (g_lay.mix + 0x134c) // mixer track: g_lay.nfx effect slot object pointers
+#define MIX_SLOTCNT   (g_lay.mix + 0x1568) //   how many of them the track shows (FL 26.2: 1..25, FLP event 53)
 #define MOVECHAN_VA   FLVA(MOVECHAN) // ReorderChannels(**MOVEOBJ, mode, **MOVEARG, flags): FL's Alt+Up/Down + sorts
 #define MOVEOBJ_VA    FLVA(MOVEOBJ) //   first arg (pointer global, deref twice)
 #define MOVEARG_VA    FLVA(MOVEARG) //   third arg (int, deref twice; -1 seen)
@@ -379,7 +383,7 @@ static gridrefresh_t g_gridRefresh;
 enum { T_PARAM, T_SNAP, T_LOAD, T_ADDCH, T_DELCH, T_STRUCT, T_FULL, T_ORDER, T_FXCLEAR, T_FXSYNC,
        T_NOTESNAP, T_NOTES, T_NOTESYNC, T_PROJLOAD, T_PROJDONE, T_PROJSNAP,
        T_CLIPSNAP, T_CLIPS, T_UNITREVERT, T_HINT, T_METASNAP, T_META, T_PATOP, T_RELOADU, T_PLUGFOCUS,
-       T_MIXSTRUCT, T_NAMEPROJ, T_PCOUNT, T_ARRSTRUCT, T_ARROP, T_VIEW, T_SOLO };
+       T_MIXSTRUCT, T_NAMEPROJ, T_PCOUNT, T_ARRSTRUCT, T_ARROP, T_VIEW, T_SOLO, T_FXSTRUCT };
 enum { U_CH, U_FX };
 enum { SNAP_BASELINE, SNAP_IF_DIFF, SNAP_FORCE, SNAP_COLLECT, SNAP_RESEND };   // RESEND: FORCE, for links_resend_into
 #define QCAP 16384
@@ -646,7 +650,7 @@ static void watch_track(int t) {
     int k, sl;
     for (k = 0; k < (int)(sizeof(MIX_SUBS) / sizeof(MIX_SUBS[0])); k++) add_slot(MIX_ID(t, MIX_SUBS[k]));
     add_slot(MUTE_ID(t));
-    for (sl = 0; sl < MAX_FX_SLOTS; sl++) { add_slot(SLOTGEN_ID(t, sl, 0)); add_slot(SLOTGEN_ID(t, sl, 1)); }
+    for (sl = 0; sl < fx_count(t); sl++) { add_slot(SLOTGEN_ID(t, sl, 0)); add_slot(SLOTGEN_ID(t, sl, 1)); }
 }
 static void watch_channel(int c) {
     int k;
@@ -669,7 +673,8 @@ static void rescan(void) {
     for (t = 0; t < nm; t++) {
         for (k = 0; k < (int)(sizeof(MIX_SUBS) / sizeof(MIX_SUBS[0])); k++) add_slot(MIX_ID(t, MIX_SUBS[k]));
         add_slot(MUTE_ID(t));
-        for (sl = 0; sl < MAX_FX_SLOTS; sl++) {
+        int ns = fx_count(t);
+        for (sl = 0; sl < ns; sl++) {
             add_slot(SLOTGEN_ID(t, sl, 0));                  // effect slot on/off
             add_slot(SLOTGEN_ID(t, sl, 1));                  //             mix level
             int np = unit_params(U_FX, t, sl);
@@ -717,7 +722,18 @@ static int rebase_slot_id(uint32_t id, int chMap, const int *chToNew, int mixMap
     return 1;
 }
 
-static void slots_rebase(const int *chFrom, int nch, const int *mixFrom, int nmix) {
+// Track trk's effect slots reordered (from[new slot] = old, -1 = none): a slot's params (on / mix level, its plugin's)
+// go with it; 0: that slot is gone. The track's own params carry slot 0's bits (0x1f40..0x273f, as FL tells them).
+static int fx_rebase_id(uint32_t *id, int trk, const signed char *from) {
+    uint32_t rel = *id - 0x70000000u, sub = rel & 0xFFFFu;
+    int s = (int)((rel >> 16) & 63u), j;
+    if (*id < 0x70000000u || *id >= 0xF0000000u || (int)(rel >> 22) != trk || (sub >= 0x1F40u && sub <= 0x273Fu) || s >= MAX_FX_SLOTS) return 1;
+    for (j = 0; j < MAX_FX_SLOTS && from[j] != s; j++) {}
+    if (j == MAX_FX_SLOTS) return 0;
+    *id = 0x70000000u + ((((uint32_t)trk << 6) | (uint32_t)j) << 16) + sub;
+    return 1;
+}
+static void slots_rebase(const int *chFrom, int nch, const int *mixFrom, int nmix, int fxTrk, const signed char *fxFrom) {
     int chToNew[MAX_CH], mixToNew[MAX_MIX], oldN, w = 0, i, j;
     Slot ns;
     uint32_t nid;
@@ -731,6 +747,7 @@ static void slots_rebase(const int *chFrom, int nch, const int *mixFrom, int nmi
     for (i = 0; i < oldN; i++) {
         Slot *s = &g_slots[i];
         if (!rebase_slot_id(s->id, chFrom != NULL, chToNew, mixFrom != NULL, mixToNew, &nid)) continue;
+        if (fxFrom && !fx_rebase_id(&nid, fxTrk, fxFrom)) continue;
         ns = *s;
         ns.id = nid;
         if (mixFrom && IS_CH_TARGET(nid) && ns.last != REC_NONE)   // FL renumbered the target too: not an edit
@@ -1030,21 +1047,31 @@ static void *chan_obj(int i) {
     return o;
 }
 static void *fx_obj(int t, int s) {
+    if (s < 0 || s >= g_lay.nfx) return NULL;
     __try {
         char *arr = *(char **)(g_flBase + (MIXARR_VA - IMG_BASE));
         return *(void **)(arr + (size_t)t * MIX_STRIDE + MIX_SLOTS_OFF + (size_t)s * 8);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
 }
 // A mixer track's identity: the lowest of its effect slot objects. FL's track moves carry them all along;
-// moving an effect up / down swaps two of them inside the track (sub_1233B30), so slot 0's alone won't do.
+// moving an effect reorders them inside the track (sub_1233B30, FL 26.2: SLOTPERM), so slot 0's alone won't do,
+// nor the first ten of FL 26.2's 25 (one dragged below them changed the lowest: the track looked replaced).
 static void *mix_tid(int t) {
     void *m = NULL;
     int s;
     __try {
         char *r = *(char **)(g_flBase + (MIXARR_VA - IMG_BASE)) + (size_t)t * MIX_STRIDE + MIX_SLOTS_OFF;
-        for (s = 0; s < MAX_FX_SLOTS; s++) { void *o = *(void **)(r + (size_t)s * 8); if (o && (!m || o < m)) m = o; }
+        for (s = 0; s < g_lay.nfx; s++) { void *o = *(void **)(r + (size_t)s * 8); if (o && (!m || o < m)) m = o; }
     } __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
     return m;
+}
+// Effect slots track t shows (before FL 26.2: always 10).
+static int fx_count(int t) {
+    int n = g_lay.nfx;
+    if (n == 10) return n;
+    __try { n = *(int *)(*(char **)(g_flBase + (MIXARR_VA - IMG_BASE)) + (size_t)t * MIX_STRIDE + MIX_SLOTCNT); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 10; }
+    return n < 1 ? 1 : n > MAX_FX_SLOTS ? MAX_FX_SLOTS : n;
 }
 static void *unit_obj(int unit, int a, int b) { return unit == U_CH ? chan_obj(a) : fx_obj(a, b); }
 static int   unit_mask(int unit) { return unit == U_CH ? MASK_CHAN : MASK_FX; }
@@ -1766,6 +1793,7 @@ static void do_load(const QItem *it) {
     Unit *u = unit_ptr(it->unit, it->a, it->b);
     void *obj = unit_obj(it->unit, it->a, it->b);
     if (!u || !obj) { logmsg("LOAD: no target unit=%d %d/%d", it->unit, it->a, it->b); return; }
+    if (it->unit == U_FX && it->b >= fx_count(it->a)) fx_show(it->a, it->b);
     u->heldAt = 0; u->heldHash = 0;              // someone else's state replaces one of ours still held
     size_t n = 0, m = 0;
     unsigned char *in = read_file(it->path, &n), *own;
@@ -3197,6 +3225,33 @@ static int meta_valid(int type, int i) {
     }
 }
 
+// A channel's own names for piano roll keys (right-click a key > Rename; FL 26, FLP event 0xC0000102): a Delphi
+// dictionary key -> string on the channel. Its items: 16 bytes each, { hash (-1: free), key, UnicodeString }.
+#define CH_KEYNAMES   (g_lay.ch ? 0x768 : 0x764)
+#define PRFORM_VA     FLVA(PRFORM)     // global -> var -> piano roll form (NULL until first opened)
+#define KEYNAME_VA    FLVA(KEYNAME)    // SetKeyName(dictionary, key, UnicodeString)
+#define KEYDEL_VA     FLVA(KEYDEL)     // RemoveKeyName(dictionary, key)
+#define FORM_INVALIDATE_VSLOT (0x178 / 8) // form vmt: Invalidate(self)
+#define KEYNAMES_MAX  256
+#define KEYNAME_CH    128              // longest name sent, in characters
+typedef void (*keyname_t)(void *dict, int key, const wchar_t *name);
+typedef void (*keydel_t)(void *dict, int key);
+// Named keys of channel object ch, in key order; returns how many. SEH: the caller's.
+static int keynames_read(const char *ch, int *key, const wchar_t **name) {
+    const char *d = *(const char **)(ch + CH_KEYNAMES), *it = d ? *(const char **)(d + 8) : NULL;
+    int64_t cap = it ? *(const int64_t *)(it - 8) : 0;
+    int i, j, n = 0;
+    if (cap <= 0 || cap > 65536) return 0;
+    for (i = 0; i < cap && n < KEYNAMES_MAX; i++, it += 16) {
+        int k = *(const int *)(it + 4);
+        const wchar_t *w = *(const wchar_t **)(it + 8);
+        if (*(const int *)it == -1 || !w || !ustr_len(w)) continue;
+        for (j = n++; j > 0 && key[j - 1] > k; j--) { key[j] = key[j - 1]; name[j] = name[j - 1]; }
+        key[j] = k; name[j] = w;
+    }
+    return n;
+}
+
 // Hash of one entity's synced fields (0 = absent). Any thread: SEH-guarded unlocked reads
 // (a torn read is just a change that settles).
 static uint64_t meta_hash(int type, int i) {
@@ -3231,6 +3286,12 @@ static uint64_t meta_hash(int type, int i) {
             if (!items || i >= n) return 0;
             h = fnv_add(h, (char *)items[i] + CH_COLOR, 4);
             h = fnv_ustr(h, *(wchar_t **)((char *)items[i] + CH_NAME));
+            {
+                int key[KEYNAMES_MAX], k, nk;
+                const wchar_t *nm[KEYNAMES_MAX];
+                nk = keynames_read((char *)items[i], key, nm);
+                for (k = 0; k < nk; k++) { h = fnv_add(h, &key[k], 4); h = fnv_ustr(h, nm[k]); }
+            }
             break; }
         case M_PAT: {
             char *r = pat_rec(i);
@@ -3365,9 +3426,43 @@ typedef void (*mixmove_t)(int dir, unsigned char undo, unsigned char scroll);
 static void *g_mixKnown[MAX_MIX];               // track identities the main thread last saw
 static volatile LONG g_nMixKnown = -1;
 
+// ---- effect slots (FL 26.2: up to 25 per track, added, deleted and dragged around) ----
+// A track holds all 25 slot objects; it shows the first MIX_SLOTCNT. FL adds a slot by raising that count, deletes one
+// by moving its object to the end and lowering it, and moves one by reordering the objects (a drag, Shift + wheel, the
+// menu; sub_12A0720), remapping the automation links. That travels as {"kind":"fx.struct","trk":T,"n":<slots now>
+// [,"perm":[25: new slot -> old]]}, a mixer structure change like mix.struct (counted, crossing and mapping the same
+// way: SC_MIX), and the others replay it with FL's own functions. Sent as plugin states instead (as before FL 26.2,
+// whose effects only swap places), every effect it moved past reloaded on everyone's FL.
+// ponytail: two people changing slots or tracks in the same instant cross, and members reload; a count per track would
+// let different tracks' changes pass each other.
+#define SLOTCNT_VA  FLVA(SLOTCNT)      // SetSlotCount(track, 1..25): the slots it adds / drops are emptied (0: FL before 26.2)
+#define SLOTPERM_VA FLVA(SLOTPERM)     // ReorderSlots(int from[25], undo): of the focused track; links of SLOTSEL's track
+#define SLOTSEL_VA  FLVA(SLOTSEL)      // global -> the slot object whose menu was opened last
+typedef void (*slotcnt_t)(int track, int count);
+typedef void (*slotperm_t)(const int *from, char undo);
+static void *g_fxKnown[MAX_MIX][MAX_FX_SLOTS];  // each track's slot objects in order, as the main thread last saw them
+static int   g_fxCntKnown[MAX_MIX];             //   and how many it shows; -1: tell the others (a track made here)
+static volatile LONG g_hostOldFx;               // the leader's FL has no such slots: moves go out as plugin states
+static int fx_ops(void) { return SLOTCNT_VA && SLOTPERM_VA && !g_hostOldFx; }
+static void fx_known_take(int t) {
+    int s;
+    for (s = 0; s < MAX_FX_SLOTS; s++) g_fxKnown[t][s] = fx_obj(t, s);
+    g_fxCntKnown[t] = fx_count(t);
+}
+static int fx_layout_changed(void) {            // (any thread)
+    int n = mix_count(), t, r = 0;
+    if (!fx_ops()) return 0;
+    __try {
+        for (t = 0; t < n && t < MAX_MIX && !r; t++)
+            r = memcmp(*(char **)(g_flBase + (MIXARR_VA - IMG_BASE)) + (size_t)t * MIX_STRIDE + MIX_SLOTS_OFF, g_fxKnown[t], sizeof(g_fxKnown[t])) != 0 ||
+                fx_count(t) != g_fxCntKnown[t];
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    return r;
+}
+
 static void mix_known_take(void) {
     int n = mix_count(), t;
-    for (t = 0; t < n; t++) g_mixKnown[t] = mix_tid(t);
+    for (t = 0; t < n; t++) { g_mixKnown[t] = mix_tid(t); fx_known_take(t); }
     InterlockedExchange(&g_nMixKnown, n);
 }
 // Poll thread: tracks inserted / deleted that the main thread hasn't handled yet.
@@ -3378,13 +3473,17 @@ static int mix_layout_changed(void) {
     if (g_nMixKnown < 0) return 0;
     if (n != g_nMixKnown) return 1;
     for (t = 1; t < n - 1; t++) if (mix_tid(t) != g_mixKnown[t]) return 1;
-    return 0;
+    return fx_layout_changed();
 }
-// Order-sensitive hash of the track identities: changes when tracks are inserted, deleted or moved.
+// Order-sensitive hash of every track's slot objects: changes when tracks are inserted, deleted or moved, or a track's
+// effect slots are.
 static uint64_t mix_ids_hash(void) {
-    int n = mix_count(), t;
-    uint64_t h = fnv_add(1469598103934665603ull, &n, 4);
-    for (t = 0; t < n; t++) { void *id = mix_tid(t); h = fnv_add(h, &id, sizeof(id)); }
+    int n = mix_count(), t, s;
+    uint64_t h = (uint64_t)n;
+    for (t = 0; t < n; t++) {
+        for (s = 0; s < g_lay.nfx; s++) h = (h ^ (uint64_t)(uintptr_t)fx_obj(t, s)) * 1099511628211ull;
+        h = (h ^ (uint64_t)fx_count(t)) * 1099511628211ull;
+    }
     return h;
 }
 
@@ -3414,7 +3513,10 @@ static int mix_diff(void *const *old, int n0, int *del, int *nd, int *ins, int *
 static void mix_rebaseline(const int *from, int n) {
     static Unit old[MAX_MIX][MAX_FX_SLOTS];
     static int oldN[MAX_MIX][MAX_FX_SLOTS];
+    static void *oldK[MAX_MIX][MAX_FX_SLOTS];
+    static int oldC[MAX_MIX];
     int t, s, i;
+    memcpy(oldK, g_fxKnown, sizeof(oldK)); memcpy(oldC, g_fxCntKnown, sizeof(oldC));
     memcpy(old, g_fxU, sizeof(old));
     memcpy(oldN, g_fxN, sizeof(oldN));
     for (t = 0; t < MAX_MIX; t++)
@@ -3430,12 +3532,14 @@ static void mix_rebaseline(const int *from, int n) {
         }
     (void)i;
     plug_agreed_reset(0, 1);
-    slots_rebase(NULL, 0, from, n);                          // values, names, colors and sends go with their tracks,
+    slots_rebase(NULL, 0, from, n, -1, NULL);                          // values, names, colors and sends go with their tracks,
     for (t = 0; t < n; t++) if (from[t] < 0) watch_track(t);
     meta_remap(M_MIX, from, n);                              // so edits made in the same moment still go out
     meta_remap(M_ROUTE, from, n);
     ulock_release_moved("plug:fx:", NULL, from, n);
     mix_known_take();
+    for (t = 0; t < n; t++)                                  // slots changed in the same moment: still found (fx_struct)
+        if (from[t] >= 0) { memcpy(g_fxKnown[t], oldK[from[t]], sizeof(g_fxKnown[t])); g_fxCntKnown[t] = oldC[from[t]]; }
     InterlockedIncrement(&g_structGen);
     InterlockedExchange(&g_rescanNow, 1);                    // a new track's values watched now: an edit made on it
                                                              // before the next periodic rescan was taken as its start
@@ -3446,7 +3550,7 @@ static int int_in(const int *a, int n, int v) { int i; for (i = 0; i < n; i++) i
 // Main thread (do_struct): tracks inserted, deleted or moved here go out as one mix.struct. "perm": the
 // order to put the tracks in after replaying del and ins (which keeps the old tracks in their order and
 // puts the new ones at their places): position j gets the track that is then at perm[j - 1].
-static void mix_struct(void) {
+static void mix_struct_tracks(void) {
     static int del[MAX_MIX], ins[MAX_MIX], from[MAX_MIX], after[MAX_MIX], perm[MAX_MIX];
     int n0 = g_nMixKnown, n = mix_count(), nd, ni, i, j, k, moved = 0;
     if (n0 < 0) { mix_known_take(); return; }
@@ -3499,7 +3603,129 @@ static void mix_struct(void) {
                 uint64_t h = meta_hash(M_MIX, t);
                 g_mSeen[M_MIX][t] = h; g_mHash[M_MIX][t] = h != 1 ? h ^ 1 : 2; g_mAt[M_MIX][t] = 1;
             }
+        // how many effect slots a new track gets is each person's own FL option: say how many these have (and
+        // Current, which FL makes from another record)
+        for (t = 0; t < n; t++) if (from[t] < 0 || (t == n - 1 && nd + ni)) { fx_known_take(t); g_fxCntKnown[t] = -1; }
     }
+}
+
+static void sc_done_fx(int t, const signed char *from);
+// Track t's slots reordered (from[]: new slot -> old, -1 = new or emptied): each slot's bookkeeping, the values Pulp last
+// saw and the locks follow, as mix_rebaseline does for whole tracks.
+static void fx_rebaseline(int t, const signed char *from) {
+    Unit old[MAX_FX_SLOTS];
+    int oldN[MAX_FX_SLOTS], s, moved = 0;
+    memcpy(old, g_fxU[t], sizeof(old)); memcpy(oldN, g_fxN[t], sizeof(oldN));
+    for (s = 0; s < MAX_FX_SLOTS; s++) {
+        Unit *u = &g_fxU[t][s];
+        int f = from[s];
+        if (f >= 0) { *u = old[f]; g_fxN[t][s] = oldN[f]; }
+        else { memset(u, 0, sizeof(*u)); g_fxN[t][s] = 0; }  // (a plugin put into it right away: do_struct finds it)
+        if (f >= 0 && f != s) {
+            moved = 1;
+            u->hash = 0;
+            if (!u->identAt && !u->lastAct) u->baselineAt = GetTickCount() + REBASE_MS;
+        }
+        plug_agreed_set(U_FX, t, s, NULL, 0);
+    }
+    slots_rebase(NULL, 0, NULL, 0, t, from);
+    for (s = 0; s < fx_count(t); s++) if (from[s] < 0) { add_slot(SLOTGEN_ID(t, s, 0)); add_slot(SLOTGEN_ID(t, s, 1)); }
+    if (moved) ulock_release_moved("plug:fx:", NULL, NULL, 0);
+    fx_known_take(t);
+    g_linkQuiet = GetTickCount();                            // FL remapped the automation links: not an edit
+    InterlockedIncrement(&g_structGen);
+    InterlockedExchange(&g_rescanNow, 1);
+}
+// new slot -> old, for the bookkeeping: what is past the count before or now isn't there
+static void fx_from(const int *perm, int was, int cnt, signed char *from) {
+    int s;
+    for (s = 0; s < MAX_FX_SLOTS; s++) from[s] = (signed char)(s < cnt && perm[s] < was ? perm[s] : -1);
+}
+// Main thread (mix_struct): slots added, deleted or moved here go out, one op per track.
+static void fx_struct(void) {
+    int n = mix_count(), t, i, j;
+    if (!fx_ops()) {                                         // (they go out as plugin states: known, for a later session)
+        for (t = 0; t < n && t < MAX_MIX; t++) fx_known_take(t);
+        return;
+    }
+    for (t = 0; t < n && t < MAX_MIX; t++) {
+        int perm[MAX_FX_SLOTS], cnt = fx_count(t), was = g_fxCntKnown[t], moved = 0, known = 1, o;
+        signed char from[MAX_FX_SLOTS];
+        char m[256];
+        for (i = 0; i < MAX_FX_SLOTS; i++) {
+            void *ob = fx_obj(t, i);
+            for (j = 0; j < MAX_FX_SLOTS && g_fxKnown[t][j] != ob; j++) {}
+            if (j == MAX_FX_SLOTS) known = 0;                // (not this track's slots: FL recycled the record)
+            perm[i] = j;
+            moved |= j != i;
+        }
+        if (!known) for (i = moved = 0; i < MAX_FX_SLOTS; i++) perm[i] = i;
+        if (!moved && cnt == was) { if (!known) fx_known_take(t); continue; }
+        fx_from(perm, was < 0 ? cnt : was, cnt, from);
+        if (!keep_mix(t)) {                                  // (kept on this FL: sync options)
+            o = sprintf_s(m, sizeof(m), "{\"t\":\"op\",\"op\":{\"kind\":\"fx.struct\",\"trk\":%d,\"n\":%d", t, cnt);
+            for (i = 0; moved && i < MAX_FX_SLOTS; i++) o += sprintf_s(m + o, sizeof(m) - o, "%s%d", i ? "," : ",\"perm\":[", perm[i]);
+            sprintf_s(m + o, sizeof(m) - o, moved ? "]}}" : "}}");
+            ws_send(m);
+            sc_done_fx(t, from);
+        }
+        logmsg("FXSLOT track %d changed locally: %d -> %d slots%s", t, was, cnt, moved ? ", moved" : "");
+        fx_rebaseline(t, from);
+    }
+}
+static void mix_struct(void) {
+    mix_struct_tracks();
+    if (!g_projBusy) fx_struct();
+}
+static void fx_set_count(int t, int n) {
+    if (n != fx_count(t)) ((slotcnt_t)(g_flBase + (SLOTCNT_VA - IMG_BASE)))(t, n);
+}
+// A state for slot s, which track t doesn't show here (sent without its fx.struct: an older host's session): show it.
+static void fx_show(int t, int s) {
+    if (!SLOTCNT_VA) return;
+    __try { fx_set_count(t, s + 1); } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("FXSLOT adding effect slot %d/%d faulted", t, s); }
+    g_fxCntKnown[t] = fx_count(t);
+}
+static int json_ints(const char *m, const char *key, int *out, int cap);
+// Remote fx.struct (main thread). FL's reorder works on the focused track and the opened slot's track: both are pointed
+// at this one for the call.
+static void do_fxstruct(const QItem *it) {
+    int perm[MAX_FX_SLOTS], t = -1, n = -1, np = json_ints(it->path, "\"perm\":[", perm, MAX_FX_SLOTS), i, k, was, bad = 0;
+    int *focus = (int *)(g_flBase + (MIXFOCUS_VA - IMG_BASE)), f0;
+    void **sel, *sel0;
+    unsigned seen = 0;
+    signed char from[MAX_FX_SLOTS];
+    int_after(it->path, NULL, "\"trk\":", &t);
+    int_after(it->path, NULL, "\"n\":", &n);
+    for (i = 0; i < np; i++) { bad |= perm[i] < 0 || perm[i] >= MAX_FX_SLOTS || (seen >> perm[i] & 1); seen |= 1u << (perm[i] & 31); }
+    if (!fx_ops() || t < 0 || t >= mix_count() || n < 1 || n > MAX_FX_SLOTS || bad || (np && np != MAX_FX_SLOTS)) {
+        logmsg("FXSLOT track %d: %s; skipped", t, fx_ops() ? "malformed op" : "this FL or the host's has no such effect slots");
+        return;
+    }
+    if (keep_mix(t)) { logmsg("KEEP mixer track %d is kept on this FL: someone's effect slot change to it not applied", t); return; }
+    if (!np) for (i = 0; i < MAX_FX_SLOTS; i++) perm[i] = i;
+    was = k = fx_count(t);
+    if (n > k) k = n;
+    for (i = 0; i < MAX_FX_SLOTS; i++) if (perm[i] != i && i + 1 > k) k = i + 1;
+    f0 = *focus;
+    sel = *(void ***)(g_flBase + (SLOTSEL_VA - IMG_BASE));
+    sel0 = *sel;
+    __try {
+        fx_set_count(t, k);                                  // room for all it touches, as the sender had
+        if (np) {
+            *focus = t; *sel = fx_obj(t, 0);
+            ((slotperm_t)(g_flBase + (SLOTPERM_VA - IMG_BASE)))(perm, 0);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("FXSLOT track %d: moving its effects faulted", t); }
+    *focus = f0; *sel = sel0;
+    __try {
+        fx_set_count(t, n);
+        if (np && f0 != t) ((uiupdate_t)(g_flBase + (UIUPDATE_VA - IMG_BASE)))(0x18, 0);   // (the mixer shows f0's slots)
+    } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("FXSLOT track %d: setting its slot count faulted", t); }
+    fx_from(perm, was, n, from);
+    logmsg("FXSLOT track %d changed (remote): %d -> %d slots%s", t, was, fx_count(t), np ? ", moved" : "");
+    sc_done_fx(t, from);
+    fx_rebaseline(t, from);
 }
 
 // Remote: the tracks into the sender's order, position j getting the track now at perm[j] (j = 1..n-2),
@@ -3593,6 +3819,7 @@ static void do_mixstruct(const QItem *it) {
     logmsg("MIX tracks changed (remote): %d deleted, %d inserted, %d -> %d tracks%s", nd, ni, have, mix_count(),
            mix_count() == want ? "" : " (NOT THE SENDER'S COUNT)");
     mix_rebaseline(from, mix_count());
+    fx_known_take(mix_count() - 1);                          // (Current: another record now; the sender says its slots)
     if (mix_count() == want) sc_done(SC_MIX, from, want);
 }
 
@@ -3605,6 +3832,7 @@ static char *meta_json(int t, int i) {
         __try { cap += (size_t)mark_count(*marks_of(t, i)) * (64 + 2 * ((MARK_SIZE - MARK_TAIL + 2) / 3 * 4) + 4 * 256); }
         __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
     }
+    if (t == M_CHAN) cap += KEYNAMES_MAX * (24 + 4 * KEYNAME_CH);
     m = (char *)malloc(cap);
     int o = sprintf_s(m, cap, "{\"t\":\"op\",\"op\":{\"kind\":\"meta.set\",\"e\":\"%s\",\"i\":%d", M_TAG[t], i);
     __try {
@@ -3618,6 +3846,20 @@ static char *meta_json(int t, int i) {
             int n = chan_list(&items);
             if (!items || i >= n) { free(m); return NULL; }
             r = (char *)items[i]; color = *(uint32_t *)(r + CH_COLOR); name = *(wchar_t **)(r + CH_NAME);
+            {   // "kn":[[key,"<name b64>"],...]: its names for piano roll keys
+                int key[KEYNAMES_MAX], k, nk;
+                const wchar_t *nm[KEYNAMES_MAX];
+                nk = keynames_read(r, key, nm);
+                o += sprintf_s(m + o, cap - o, ",\"kn\":[");
+                for (k = 0; k < nk; k++) {
+                    int nl = ustr_len(nm[k]);
+                    o += sprintf_s(m + o, cap - o, "%s[%d,\"", k ? "," : "", key[k]);
+                    b64enc((const unsigned char *)nm[k], (nl > KEYNAME_CH ? KEYNAME_CH : nl) * 2, m + o);
+                    o += (int)strlen(m + o);
+                    o += sprintf_s(m + o, cap - o, "\"]");
+                }
+                o += sprintf_s(m + o, cap - o, "]");
+            }
             break; }
         case M_PAT:
             r = pat_rec(i); color = *(uint32_t *)(r + PAT_COLOR); name = *(wchar_t **)(r + PAT_NAME);
@@ -3760,6 +4002,43 @@ static void on_meta_set(const char *m) {
     QItem q; memset(&q, 0, sizeof(q));
     q.type = T_META; q.path = _strdup(m);
     enqueue(&q);
+}
+
+// "kn" of a channel's meta.set: its key names as sent. 1: something changed here. Main thread; SEH: the caller's.
+static int keynames_apply(char *ch, const char *m) {
+    void *dict = *(void **)(ch + CH_KEYNAMES);
+    const char *q = strstr(m, "\"kn\":["), *e;
+    int key[KEYNAMES_MAX], keep[KEYNAMES_MAX] = { 0 }, n, i, changed = 0;
+    const wchar_t *nm[KEYNAMES_MAX];
+    if (!q || !dict) return 0;                               // (an older Pulp's)
+    n = keynames_read(ch, key, nm);
+    for (q += 6; *q == '['; ) {
+        char *x;
+        int k = (int)strtol(q + 1, &x, 10);
+        size_t bn = 0;
+        unsigned char *b;
+        wchar_t w[KEYNAME_CH + 1];
+        if (strncmp(x, ",\"", 2) != 0 || !(e = strchr(x + 2, '"'))) break;
+        b = b64dec(x + 2, (size_t)(e - x - 2), &bn);
+        bn = bn / 2 > KEYNAME_CH ? KEYNAME_CH : bn / 2;
+        memcpy(w, b, bn * 2); w[bn] = 0;
+        free(b);
+        for (i = 0; i < n && key[i] != k; i++) {}
+        if (i < n) keep[i] = 1;
+        if (k >= 0 && k < KEYNAMES_MAX && bn && (i == n || !ustr_eq(nm[i], w))) {
+            ((keyname_t)(g_flBase + (KEYNAME_VA - IMG_BASE)))(dict, k, dstr_keep(w));
+            changed = 1;
+        }
+        q = e + 1;
+        if (*q == ']') q++;
+        if (*q == ',') q++;
+    }
+    for (i = 0; i < n; i++) if (!keep[i]) { ((keydel_t)(g_flBase + (KEYDEL_VA - IMG_BASE)))(dict, key[i]); changed = 1; }
+    if (changed) {                                           // the piano roll's keys drawn again
+        char *form = **(char ***)(g_flBase + (PRFORM_VA - IMG_BASE));
+        if (form) ((formfn_t)(*(void ***)form)[FORM_INVALIDATE_VSLOT])(form);
+    }
+    return changed;
 }
 
 static wchar_t *meta_name_arg(const wchar_t *w) { return w[0] ? dstr_keep(w) : NULL; }   // '' = nil string
@@ -3920,6 +4199,7 @@ static void do_meta(const QItem *it) {
             vmt = *(void ***)o;
             if (name && !ustr_eq(*(wchar_t **)(o + CH_NAME), name)) { ((chsetname_t)vmt[CH_SETNAME_VSLOT])(o, meta_name_arg(name)); changed = 1; }
             if (hasC && *(uint32_t *)(o + CH_COLOR) != color) { ((chsetcolor_t)vmt[CH_SETCOLOR_VSLOT])(o, color); changed = 1; }
+            changed |= keynames_apply(o, m);
             // the channel's saved state holds its name and color: not an edit of ours to send back (it went
             // out under the plugin lock and replaced the state the renaming FL had just loaded)
             if (changed && u) u->baselineAt = now + REBASE_MS;
@@ -5571,7 +5851,7 @@ static void notes_remap(const int *from, int n) {
 
 static void chan_rebase(const int *from, int n) {
     int i;
-    slots_rebase(from, n, NULL, 0);
+    slots_rebase(from, n, NULL, 0, -1, NULL);
     for (i = 0; i < n; i++) if (from[i] < 0) watch_channel(i);
     meta_remap(M_CHAN, from, n);
     notes_remap(from, n);
@@ -6063,7 +6343,6 @@ static void focus_summary(char *out, int cap, const char *sep) {
 // whatever their zoom, scroll or window size. Each peer is shown as a small arrow with their name
 // on top of our editor when it shows the same pattern / arrangement: click-through windows owned
 // by FL's main form, hidden when something else covers that point of the editor.
-#define PRFORM_VA     FLVA(PRFORM) // global -> var -> piano roll form (NULL until first opened)
 #define CURPAT_VA     FLVA(CURPAT) // global -> int: current pattern (what the piano roll edits)
 #define ED_HWND       0x45c        // editor form: window handle
 #define ED_TICKSPERPX 0xb04        //   double: ticks per pixel (horizontal zoom)
@@ -7580,10 +7859,13 @@ static void do_arrop(const QItem *it) {
 // link names a mixer track. An edit with an older count is moved through the structure ops of that kind it
 // hadn't seen, which the log keeps (new number -> old). Without counts (an older Pulp) all of it works as before.
 #define SC_LOG 64
-typedef struct { LONG sc; int n; int *from; } ScEnt;        // n -1: not known (FL didn't do it as sent, a move)
+typedef struct {
+    LONG sc; int n; int *from;                              // n -1: not known (FL didn't do it as sent, a move)
+    int fxTrk; signed char fx[MAX_FX_SLOTS];                // >= 0: that track's effect slots changed (new slot -> old)
+} ScEnt;
 static ScEnt g_scLog[SC_N][SC_LOG];                         // per kind, by count
-static int sc_struct(int type) { return type == T_ADDCH || type == T_DELCH || type == T_ORDER || type == T_MIXSTRUCT || type == T_PATOP; }
-static int sc_kind(int type) { return type == T_MIXSTRUCT ? SC_MIX : type == T_PATOP ? SC_PAT : SC_CH; }
+static int sc_struct(int type) { return type == T_ADDCH || type == T_DELCH || type == T_ORDER || type == T_MIXSTRUCT || type == T_FXSTRUCT || type == T_PATOP; }
+static int sc_kind(int type) { return type == T_MIXSTRUCT || type == T_FXSTRUCT ? SC_MIX : type == T_PATOP ? SC_PAT : SC_CH; }
 
 // Main thread: a structure op applied (or sent); from (new number -> old, -1 = new) NULL if not known.
 static void sc_done(int kind, const int *from, int n) {
@@ -7593,9 +7875,17 @@ static void sc_done(int kind, const int *from, int n) {
     e = &g_scLog[kind][sc % SC_LOG];
     free(e->from);
     e->from = NULL;
-    e->sc = sc; e->n = from ? n : -1;
+    e->sc = sc; e->n = from ? n : -1; e->fxTrk = -1;
     if (from) { e->from = (int *)malloc(sizeof(int) * (size_t)(n > 0 ? n : 1)); memcpy(e->from, from, sizeof(int) * (size_t)n); }
     InterlockedExchange(&g_sc[kind], sc + 1);
+}
+// Track t's effect slots changed (from: new slot -> old): the tracks keep their numbers.
+static void sc_done_fx(int t, const signed char *from) {
+    int id[MAX_MIX], i;
+    LONG sc = g_sc[SC_MIX];
+    for (i = 0; i < MAX_MIX; i++) id[i] = i;
+    sc_done(SC_MIX, id, MAX_MIX);
+    if (sc >= 0) { g_scLog[SC_MIX][sc % SC_LOG].fxTrk = t; memcpy(g_scLog[SC_MIX][sc % SC_LOG].fx, from, MAX_FX_SLOTS); }
 }
 // A pattern op (k: PATOP_SLOT index) on pats[0..n). Insert, clone and delete have known maps (checked on FL
 // 2026: Insert(p) puts an empty pattern at p; Clone puts each copy right after its source); the moves and
@@ -7791,7 +8081,7 @@ static void sc_done_add(int k, int n0) {
 static void task_free(QItem *it) {
     switch (it->type) {
     case T_LOAD: case T_ADDCH: DeleteFileA(it->path); free(it->path); break;
-    case T_META: case T_MIXSTRUCT: case T_PATOP: case T_ARROP: free(it->path); break;
+    case T_META: case T_MIXSTRUCT: case T_FXSTRUCT: case T_PATOP: case T_ARROP: free(it->path); break;
     case T_ORDER: case T_NOTES: case T_CLIPS: free(it->order); break;
     }
 }
@@ -7813,7 +8103,7 @@ static int meta_kind(const char *m) {
 // Does a peer's task name mixer tracks by number? (run_task sends a track change still waiting here first)
 static int names_mix_tracks(const QItem *it) {
     switch (it->type) {
-    case T_MIXSTRUCT: case T_ADDCH: return 1;
+    case T_MIXSTRUCT: case T_FXSTRUCT: case T_ADDCH: return 1;
     case T_PARAM:   return it->id >= 0x70000000u || IS_CH_TARGET(it->id);
     case T_LOAD: case T_FXCLEAR: return it->unit == U_FX;
     case T_META:    return meta_kind(it->path) == SC_MIX;
@@ -7978,12 +8268,17 @@ static int sc_rebase(QItem *it) {
             case T_PARAM:
                 if (!rebase_slot_id(it->id, k == SC_CH, chToNew, k == SC_MIX, mixToNew, &nid)) gone = 1;
                 else it->id = nid;
+                if (!gone && k == SC_MIX && s->fxTrk >= 0 && !fx_rebase_id(&it->id, s->fxTrk, s->fx)) gone = 1;
                 if (!gone && k == SC_MIX && IS_CH_TARGET(it->id))   // the track it routes to (a gone one: master)
                     it->v = it->v < (uint32_t)cap && toNew[it->v] >= 0 ? (uint32_t)toNew[it->v] : 0;
                 break;
             case T_LOAD: case T_FXCLEAR:
                 if (it->a < 0 || it->a >= cap || toNew[it->a] < 0) gone = 1;
                 else it->a = toNew[it->a];
+                if (!gone && k == SC_MIX && it->unit == U_FX && s->fxTrk == it->a) {   // its slot moved in the track
+                    for (j = 0; j < MAX_FX_SLOTS && s->fx[j] != it->b; j++) {}
+                    if (j == MAX_FX_SLOTS) gone = 1; else it->b = j;
+                }
                 break;
             case T_NOTES:
                 if (k == SC_PAT) {                              // its pattern
@@ -8054,14 +8349,14 @@ static void run_task(const QItem *in) {
     if (!task_rebind(it)) return;
     int remoteHeavy = it->type == T_LOAD || it->type == T_ADDCH || it->type == T_DELCH || it->type == T_FXCLEAR;
     int remote = remoteHeavy || it->type == T_ORDER || it->type == T_PATOP || it->type == T_NOTES || it->type == T_NOTESYNC ||
-                 it->type == T_CLIPS || it->type == T_META || it->type == T_MIXSTRUCT || it->type == T_FXSYNC;
+                 it->type == T_CLIPS || it->type == T_META || it->type == T_MIXSTRUCT || it->type == T_FXSTRUCT || it->type == T_FXSYNC;
     if (remoteHeavy) wguard_begin();
     if (remote) sel_save();
     run_task_inner(it);
     if (sc_struct(it->type) && sc0 >= 0 && g_sc[sc_kind(it->type)] == sc0) sc_done(sc_kind(it->type), NULL, 0);   // counted like everyone, even when it failed here
     if (remote) sel_restore();
     if (remoteHeavy) wguard_pass();
-    if (remoteHeavy || it->type == T_ORDER || it->type == T_MIXSTRUCT || it->type == T_FXSYNC) g_linkQuiet = GetTickCount();
+    if (remoteHeavy || it->type == T_ORDER || it->type == T_MIXSTRUCT || it->type == T_FXSTRUCT || it->type == T_FXSYNC) g_linkQuiet = GetTickCount();
 }
 
 static void run_task_inner(const QItem *it) {
@@ -8110,6 +8405,7 @@ static void run_task_inner(const QItem *it) {
     case T_RELOADU: do_reloadu(it); free(it->path); break;
     case T_PLUGFOCUS: do_plugfocus(it); break;
     case T_MIXSTRUCT: do_mixstruct(it); free(it->path); break;
+    case T_FXSTRUCT: do_fxstruct(it); free(it->path); break;
     case T_NAMEPROJ: leader_name_project(); break;
     case T_PCOUNT: do_pcount(it); break;
     case T_ARRSTRUCT: do_arrstruct(); break;
@@ -8156,7 +8452,7 @@ static int loadpreset_call(presetfile_t fn, const wchar_t *file, int mask, void 
     return r;
 }
 static int replaces_plugins(int type) {
-    return type == T_LOAD || type == T_ADDCH || type == T_DELCH || type == T_FXCLEAR || type == T_MIXSTRUCT || type == T_PROJLOAD;
+    return type == T_LOAD || type == T_ADDCH || type == T_DELCH || type == T_FXCLEAR || type == T_MIXSTRUCT || type == T_FXSTRUCT || type == T_PROJLOAD;
 }
 // Tasks that call into plugins (save their state, or replace them): not while a plugin's own menu, drag or
 // dialog is on the stack (main_busy).
@@ -8232,7 +8528,7 @@ static void drain_queue_mainthread(void) {
         if (g_projBusy && it.type != T_PROJLOAD && it.type != T_PROJDONE && it.type != T_PROJSNAP) {
             if (it.type == T_LOAD || it.type == T_ADDCH) { if (it.path) { DeleteFileA(it.path); free(it.path); } }
             else if (it.type == T_UNITREVERT || it.type == T_PROJLOAD || it.type == T_HINT || it.type == T_META || it.type == T_PATOP ||
-                     it.type == T_RELOADU || it.type == T_MIXSTRUCT) free(it.path);
+                     it.type == T_RELOADU || it.type == T_MIXSTRUCT || it.type == T_FXSTRUCT) free(it.path);
             else if (it.type == T_ORDER || it.type == T_FXSYNC || it.type == T_NOTES || it.type == T_NOTESYNC || it.type == T_CLIPS) free(it.order);
             continue;
         }
@@ -9365,6 +9661,7 @@ static void digest_take(uint32_t *d, int *arrOut) {
     }
     k = chan_list(&items); d[DG_CH] ^= (uint32_t)k * 2654435761u;
     d[DG_MX] ^= (uint32_t)nm * 2654435761u;
+    if (fx_ops()) for (t = 0, h = 0; t < nm; t++) { h = h * 31 + (uint64_t)fx_count(t); if (t == nm - 1) d[DG_MX] ^= fold64(h * 1099511628211ull); }
     __try {
         h = 1469598103934665603ull;                            // routes by track number (meta_hash's are by identity)
         for (t = 0; t < nm && t < MIX_ROUTE_MAX; t++) {
@@ -9590,6 +9887,7 @@ static void on_hello(const char *m) {
     }
     if (fl[0] && strstr(m, "\"lead\":1") && !g_isLeader) {
         int c = fl_line_cmp(fl, g_flBuild);
+        InterlockedExchange(&g_hostOldFx, fl_line_cmp(fl, L"26.2.0.0") < 0);
         if (c > 0) {                                        // the host's FL is newer: leave (netThread says why)
             sprintf_s(g_netErr, sizeof(g_netErr), "The host is on FL Studio %s and you're on %S: update FL Studio to join", fl, g_flBuild);
             logmsg("NET %s", g_netErr);
@@ -9983,6 +10281,10 @@ static void handle_msg_body(const char *m) {    uint32_t id, v;
     } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"mix.struct\"")) {
         QItem q; memset(&q, 0, sizeof(q));
         q.type = T_MIXSTRUCT; q.path = _strdup(m);
+        enqueue(&q);
+    } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"fx.struct\"")) {
+        QItem q; memset(&q, 0, sizeof(q));
+        q.type = T_FXSTRUCT; q.path = _strdup(m);
         enqueue(&q);
     } else if (strstr(m, "\"t\":\"op\"") && strstr(m, "\"kind\":\"chan.del\"")) {
         int n0 = -1;
@@ -13079,6 +13381,7 @@ static void net_disconnect(void) {
     g_hostSavingUntil = 0;
     g_projAskedAt = 0;
     g_haveSong = 0;                 // (a new connection: its first project is a join)
+    g_hostOldFx = 0;                // (its hello says)
     g_leaderAliveAt = 0;
     net_status(NET_OFF, "Not connected");
 }
@@ -13203,7 +13506,7 @@ static int fl_addrs_resolve(void) {
     file_version(path, v);
     swprintf_s(g_flBuild, 32, L"%u.%u.%u.%u", v[0], v[1], v[2], v[3]);
     ours = wcscmp(g_flBuild, PULP_FL_BUILD) == 0;
-    if (v[0] > 26 || (v[0] == 26 && v[1] >= 2)) { g_lay.mixStride = 0x1578; g_lay.mix = 8; g_lay.ch = 8; g_lay.form = 0x18; }   // FL 26.2
+    if (v[0] > 26 || (v[0] == 26 && v[1] >= 2)) { g_lay.mixStride = 0x1578; g_lay.mix = 8; g_lay.ch = 8; g_lay.form = 0x18; g_lay.nfx = 25; }   // FL 26.2
     for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
         if (memcmp(sh[i].Name, ".text", 6) == 0) { g_flText = (unsigned char *)g_flBase + sh[i].VirtualAddress; g_flTextN = sh[i].Misc.VirtualSize; }
     for (i = 0; i < FA_N; i++) {
@@ -13214,6 +13517,11 @@ static int fl_addrs_resolve(void) {
             rva = (size_t)(at - (unsigned char *)g_flBase);
             if (FL_SIGS[i].off >= 0) rva += FL_SIGS[i].nx + *(const int32_t *)(at + FL_SIGS[i].off);
             if (rva >= nt->OptionalHeader.SizeOfImage) hits = -1;
+        }
+        if (hits != 1 && !g_va[i]) {                 // optional: a later FL's
+            got[i] = 0;
+            if (g_lay.nfx > 10) logmsg("FL addresses: %s not found: effect slots added, deleted or moved sync as plugin states", FL_SIGS[i].name);
+            continue;
         }
         if (hits != 1) {
             nbad++;
@@ -13248,7 +13556,8 @@ static int sane_mixer(void) {
     int n = **(int **)(g_flBase + (MIXCNT_VA - IMG_BASE)), t;
     if (n < 3 || n > 502) return 0;
     for (t = 0; t < n; t++)
-        if (*(int *)(mix_rec(t) + MIX_INDEX) != t || !ustr_ok(*(wchar_t **)(mix_rec(t) + MIX_NAME))) return 0;
+        if (*(int *)(mix_rec(t) + MIX_INDEX) != t || !ustr_ok(*(wchar_t **)(mix_rec(t) + MIX_NAME)) ||
+            (g_lay.nfx > 10 && (unsigned)*(int *)(mix_rec(t) + MIX_SLOTCNT) > MAX_FX_SLOTS)) return 0;
     return 1;
 }
 static int sane_channels(void) {

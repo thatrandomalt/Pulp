@@ -6,7 +6,7 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64
 
 DLL = os.environ.get('FLRE_DLL', r'C:\Program Files\Image-Line\FL Studio 2026\FLEngine_x64.dll')
 HERE = os.path.dirname(os.path.abspath(__file__))
-BASE = 0x400000
+BASE = 0x400000            # the base this tool's VAs use; the DLL's own (FL 26.2: 0x140000000) is in its stored pointers: ptr()
 
 data = open(DLL, 'rb').read()
 pe = pefile.PE(DLL, fast_load=True)
@@ -73,6 +73,7 @@ def dis(va, n=None, end=None, show=True):
     if show: print('\n'.join(out))
     return out
 
+def ptr(a): return a - pe.OPTIONAL_HEADER.ImageBase + BASE     # a pointer stored in the DLL -> VA
 def in_text(va): return TEXT[0] <= va < TEXT[0] + TEXT[1]
 
 def resolve(t):
@@ -116,7 +117,7 @@ def show_callers(target):
 _names = None
 def names():
     global _names
-    p = os.path.join(os.environ.get('TEMP', HERE), 'flre_names_%d.pkl' % len(data))   # name index cache, per DLL build
+    p = os.path.join(os.environ.get('TEMP', HERE), 'flre_names2_%d.pkl' % len(data))   # name index cache, per DLL build
     if _names is None and os.path.exists(p): _names = pickle.load(open(p, 'rb'))
     if _names is None:
         _names = {}
@@ -127,7 +128,7 @@ def names():
             if len(nm) < ln: continue
             nm = nm[:ln]
             if struct.unpack('<H', data[m.start():m.start()+2])[0] != 2 + 8 + 1 + ln: continue
-            a = struct.unpack('<Q', m.group(1))[0]
+            a = ptr(struct.unpack('<Q', m.group(1))[0])
             if tv <= a < tv + tsz: _names.setdefault(a, nm.decode())
         pickle.dump(_names, open(p, 'wb'))
     return _names
@@ -199,7 +200,7 @@ def strs(s, wide=True):
 def meth(nm):
     out = []
     for m in re.finditer(bytes([len(nm)]) + nm.encode() + rb'(?![A-Za-z0-9_])', data):
-        a = struct.unpack('<Q', data[m.start()-8:m.start()])[0]
+        a = ptr(struct.unpack('<Q', data[m.start()-8:m.start()])[0])
         if in_text(a): out.append(a)
     return out
 

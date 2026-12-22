@@ -467,11 +467,40 @@ int main(void) {
             g_flBase = (char *)((uintptr_t)m & ~(uintptr_t)3);
             CHECK(fl_addrs_resolve() == 1);                        // all found ("another build": no file version here)
             if (wcscmp(ver, PULP_FL_BUILD) == 0) CHECK(memcmp(fixed, g_va, sizeof(fixed)) == 0);
+            CHECK((v[0] == 26 && v[1] < 2) == !g_va[FA_SLOTCNT] && !g_va[FA_SLOTCNT] == !g_va[FA_SLOTPERM]);   // (optional: FL 26.2's)
             printf("signatures: FL %S, all found\n", ver);
             memcpy(g_va, fixed, sizeof(fixed));
             g_flBase = NULL;
             FreeLibrary(m);
         }
+    }
+    {   // effect slots reordered in a track (fx.struct): params and someone's older ops go with their slot
+        int perm[MAX_FX_SLOTS], i;
+        signed char from[MAX_FX_SLOTS];
+        uint32_t id;
+        QItem it;
+        for (i = 0; i < MAX_FX_SLOTS; i++) perm[i] = i == 0 ? 12 : i <= 12 ? i - 1 : i;   // slot 12 dragged to the top (14 shown)
+        fx_from(perm, 14, 14, from);
+        id = FX_ID(4, 12, 7);       CHECK(fx_rebase_id(&id, 4, from) && id == FX_ID(4, 0, 7));
+        id = SLOTGEN_ID(4, 0, 1);   CHECK(fx_rebase_id(&id, 4, from) && id == SLOTGEN_ID(4, 1, 1));
+        id = MIX_ID(4, 0x1fc0);     CHECK(fx_rebase_id(&id, 4, from) && id == MIX_ID(4, 0x1fc0));     // the track's volume
+        id = MIX_ID(4, 0x2000 + 9); CHECK(fx_rebase_id(&id, 4, from) && id == MIX_ID(4, 0x2000 + 9)); // a send level
+        id = FX_ID(5, 12, 7);       CHECK(fx_rebase_id(&id, 4, from) && id == FX_ID(5, 12, 7));       // another track
+        id = (7u << 16) | 0x8003;   CHECK(fx_rebase_id(&id, 4, from) && id == ((7u << 16) | 0x8003)); // a channel
+        for (i = 0; i < MAX_FX_SLOTS; i++) perm[i] = i < 3 ? i : i < 13 ? i + 1 : i == 13 ? 3 : i;   // slot 3 deleted: 14 -> 13
+        fx_from(perm, 14, 13, from);
+        id = FX_ID(4, 3, 0);  CHECK(!fx_rebase_id(&id, 4, from));
+        id = FX_ID(4, 13, 0); CHECK(fx_rebase_id(&id, 4, from) && id == FX_ID(4, 12, 0));
+        for (i = 0; i < SC_N; i++) InterlockedExchange(&g_sc[i], 5);
+        sc_done_fx(4, from);
+        CHECK(g_sc[SC_MIX] == 6);
+        memset(&it, 0, sizeof(it));
+        it.type = T_FXCLEAR; it.unit = U_FX; it.a = 4; it.b = 9; it.peer = 1;
+        for (i = 0; i < SC_N; i++) it.sc[i] = 5;
+        CHECK(sc_rebase(&it) && it.a == 4 && it.b == 8);
+        it.a = 6; it.b = 9; CHECK(sc_rebase(&it) && it.a == 6 && it.b == 9);
+        it.a = 4; it.b = 3; CHECK(!sc_rebase(&it));                       // its slot was deleted here
+        for (i = 0; i < SC_N; i++) InterlockedExchange(&g_sc[i], -1);
     }
     {   // FL lines: builds of one major.minor.patch sync together
         CHECK(fl_line_cmp("26.2.1.5875", L"26.2.1.5870") == 0);
