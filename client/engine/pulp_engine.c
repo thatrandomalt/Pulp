@@ -250,6 +250,7 @@ typedef struct {
     uint32_t applied;       // the value of that apply: a target that takes it late (mute) reaches it then
     DWORD lastSent;         // our last param.set for it (poll thread: PARAM_SEND_MS)
     int  sendPending;       // changed again sooner: its newest value (last) is still to go out
+    int  peerSets;          // values from others applied here: one makes a put-back queued before it out of date
 } Slot;
 #define ECHO_MS 2000
 
@@ -391,7 +392,8 @@ typedef struct {
     int type;
     uint32_t id, v;          // T_PARAM
     int unit, a, b;          // unit kind + (channel) or (track, slot)
-    int mode;                // T_SNAP mode / T_LOAD: 1 = skip if identical / T_PARAM: 1 = someone else's edit,
+    int mode;                // T_SNAP mode / T_LOAD: 1 = skip if identical / T_PARAM: 0 = our own put-back (a: the
+                             // slot's peerSets when it was queued), 1 = someone else's edit,
                              // 2 = a mute put back after FL's fade, unless another value was applied since (MUTE_FADE_MS) /
                              // T_ADDCH, T_DELCH: the sender's channel count before it (-1: not sent)
     char *path;              // T_LOAD / T_ADDCH: inbound .fst file (owned; deleted after use)
@@ -733,6 +735,13 @@ static int fx_rebase_id(uint32_t *id, int trk, const signed char *from) {
     *id = 0x70000000u + ((((uint32_t)trk << 6) | (uint32_t)j) << 16) + sub;
     return 1;
 }
+// A knob whose number changes or goes (caller holds g_slotLock): its lock is known to the server and the others by the
+// old number, so ours goes back under that one, and a peer's mark goes (they give theirs back too as they renumber;
+// the server still refuses an edit they do hold). Carried along, the knob sprang back for everyone else for good.
+static void slot_unlock(Slot *s) {
+    if (s->lockedByMe) send_lock("lock_release", s->id);
+    s->lockedByMe = s->lockedByPeer = s->hasUndo = 0;
+}
 static void slots_rebase(const int *chFrom, int nch, const int *mixFrom, int nmix, int fxTrk, const signed char *fxFrom) {
     int chToNew[MAX_CH], mixToNew[MAX_MIX], oldN, w = 0, i, j;
     Slot ns;
@@ -746,8 +755,9 @@ static void slots_rebase(const int *chFrom, int nch, const int *mixFrom, int nmi
     memset(g_hash, 0, sizeof(g_hash));
     for (i = 0; i < oldN; i++) {
         Slot *s = &g_slots[i];
-        if (!rebase_slot_id(s->id, chFrom != NULL, chToNew, mixFrom != NULL, mixToNew, &nid)) continue;
-        if (fxFrom && !fx_rebase_id(&nid, fxTrk, fxFrom)) continue;
+        if (!rebase_slot_id(s->id, chFrom != NULL, chToNew, mixFrom != NULL, mixToNew, &nid) ||
+            (fxFrom && !fx_rebase_id(&nid, fxTrk, fxFrom))) { slot_unlock(s); continue; }
+        if (nid != s->id) slot_unlock(s);
         ns = *s;
         ns.id = nid;
         if (mixFrom && IS_CH_TARGET(nid) && ns.last != REC_NONE)   // FL renumbered the target too: not an edit
@@ -777,7 +787,7 @@ static void slots_reread(void) {
     for (k = 0; k < g_nslot; k++) {
         EnterCriticalSection(&g_slotLock);
         g_slots[k].last = read_value(g_slots[k].id);
-        g_slots[k].lockedByMe = 0;
+        slot_unlock(&g_slots[k]);
         InterlockedIncrement(&g_slots[k].gen);
         LeaveCriticalSection(&g_slotLock);
     }
@@ -936,7 +946,8 @@ static void enqueue_front(const QItem *it) {
 
 static void enqueue_apply(uint32_t id, uint32_t v, int mode) {
     QItem it; memset(&it, 0, sizeof(it));
-    it.type = T_PARAM; it.id = id; it.v = v; it.mode = mode;
+    Slot *s = slot_by_id(id);
+    it.type = T_PARAM; it.id = id; it.v = v; it.mode = mode; it.a = s ? s->peerSets : 0;
     enqueue(&it);
 }
 
@@ -1676,6 +1687,12 @@ static void do_snap(const QItem *it) {
         if (said != g_structGen) { said = g_structGen; logmsg("PLUG state checks queued before channels / tracks moved: retaken later"); }
         if (it->mode == SNAP_IF_DIFF) { u->lastAct = GetTickCount(); u->burst = 1; }   // an edit's check: again, not dropped
         else u->baselineAt = GetTickCount() + REBASE_MS;
+        return;
+    }
+    if (it->mode == SNAP_BASELINE && (u->identAt || u->lastAct || u->heldAt)) {
+        // a new plugin, a preset or an Edison take here still has to go out: as the baseline it would count as one the
+        // others have, and never go. (A move sets this baseline for empty slots too: it came due with their next plugin)
+        u->baselineAt = GetTickCount() + REBASE_MS;
         return;
     }
     // States go out by channel index: while FL's channel list differs from the last structure scan (a
@@ -8743,11 +8760,16 @@ static void drain_queue_mainthread(void) {
         if (!sc_rebase(&it)) { g_runAt = 0; continue; }
         Slot *s = slot_by_id(it.id);
         if (s && it.mode == 2 && s->applied != it.v) continue;
+        if (s && it.mode == 0 && s->peerSets != it.a) {      // someone's newer value came in ahead of it: that one stays
+            logmsg("APPLY id=0x%08x v=%u not put back: a newer value came in", it.id, it.v);
+            continue;
+        }
         if (s) {
             // Record the value before writing so the poller sees no change, and bump
             // gen so any poll that raced with this write is discarded.
             EnterCriticalSection(&g_slotLock);
             s->last = it.v;
+            if (it.mode == 1) { s->peerSets++; s->undo = it.v; }   // (a lock refused later puts this back, not what was before it)
             InterlockedIncrement(&s->gen);
             LeaveCriticalSection(&g_slotLock);
         }
@@ -9253,8 +9275,9 @@ static void schedule_units(DWORD now) {
         } else if (!u->identAt && u->lastAct && now - u->lastAct > SETTLE_ACT_MS) {
             // a preset-sized burst may carry state params don't cover; plain knob
             // tweaks only move the baseline (a full reload on the peer would glitch audio)
-            enqueue_unit(T_SNAP, unit, a, b, u->burst ? SNAP_IF_DIFF : SNAP_BASELINE, NULL);
-            u->lastAct = 0; u->burst = 0;
+            int mode = u->burst ? SNAP_IF_DIFF : SNAP_BASELINE;
+            u->lastAct = 0; u->burst = 0;            // (first: do_snap looks at it, and may set it again)
+            enqueue_unit(T_SNAP, unit, a, b, mode, NULL);
         } else if (u->baselineAt && (LONG)(now - u->baselineAt) >= 0) {
             u->baselineAt = 0;
             enqueue_unit(T_SNAP, unit, a, b, SNAP_BASELINE, NULL);
@@ -9533,6 +9556,13 @@ static DWORD WINAPI pollThread(LPVOID p) {
                 continue;
             }
             if (IS_MUTE_ID(s->id) && !mute_settled(s, v, now)) continue;
+            if (v == s->applied && v != s->echo && !IS_MUTE_ID(s->id)) {
+                // our apply shows: what was read back right after it was the value before (some mixer volumes follow
+                // a moment later), not a rounding. A turn back to that one is an edit
+                EnterCriticalSection(&g_slotLock);
+                if (s->gen == g0 && v == s->applied) s->echo = v;
+                LeaveCriticalSection(&g_slotLock);
+            }
             if (IS_CH_MUTE(s->id) && now - g_chSoloAt < SOLO_HOLD_MS) continue;   // a channel solo going on / off
             // A change becomes "seen" (last) only once this tick turns out clean (below): a structure change
             // mid-tick renumbers the slot, and a value taken as seen there was never sent.
@@ -9577,6 +9607,8 @@ static DWORD WINAPI pollThread(LPVOID p) {
             for (i = 0; i < nc; i++)
                 if (g_changes[i].s->id == g_changes[i].id && g_changes[i].s->gen == g_changes[i].gen) {
                     g_changes[i].s->last = g_changes[i].v;
+                    // turned here: from now on the way back to the value applied last is an edit too, not its echo
+                    if (!g_changes[i].self && !IS_MUTE_ID(g_changes[i].id)) g_changes[i].s->echoAt = 0;
                     g_changes[w++] = g_changes[i];
                 }
             LeaveCriticalSection(&g_slotLock);

@@ -681,6 +681,10 @@ Now:
   change the plugin makes a moment later (a file it loads in the background) still goes out with the
   sweep. A sent state, a silent baseline (plain knob tweaks, someone else's applies, moves) or a loaded
   state ends the work.
+- A silent baseline waits while something here still has to go out (`identAt`, `lastAct`, `heldAt`; `do_snap`). Up to
+  26.12.22 one that came due between a preset load and its state going out took the new state as one the others have, so
+  it never went: a preset loaded within `REBASE_MS` of its channel or track moving, or of someone's edit in that plugin.
+  Knobs still synced one by one; a sample or anything else without a knob didn't. Test: `sample_drop_moved`.
 - Work in a plugin window means input whose own window is inside that `TPluginForm` (the message
   hook's `plugin_input`). It used to be the last clicked window (`g_focusHwnd`), so after one click in
   an editor every key-up or wheel turn anywhere counted as work in it: kHs Gate went out 20 times in a
@@ -911,6 +915,11 @@ made before a structure change reached them still names channels / tracks by the
   at 13, its settled state was refused (lock) and reverted, so B never got it. Now when numbers
   actually move (`chan_rebase`, `mix_rebaseline`, `pat_rebase` / a pattern op with no map), each FL
   gives back its own locks of that kind (`ulock_release_moved`). The next edit takes them again.
+- Knob locks (`param:<REC id>`) had the same gap until after 26.12.22: `slots_rebase` moved `lockedByMe` /
+  `lockedByPeer` to the knob's new id, while the server and the others knew the lock by the old one. A knob turned
+  less than `LOCK_IDLE_MS` before its number changed (a track or channel inserted, moved or deleted) then sprang
+  back for everyone but its holder, for the rest of the session. Now `slot_unlock` gives ours back under the old id
+  and drops a peer's mark, also for a knob that is gone and in `slots_reread`. Test: `knob_held_moved`.
 - A channel rename made within 2 s around a remote state loading into that channel was taken as
   coming from the load (`absorbUntil` in `scan_meta`) and never sent. An automation channel's state
   doesn't carry its name, so the load doesn't touch it. Found in the full suite: A renamed B's new
@@ -1211,7 +1220,23 @@ target REC id, `+0x14` flags (8 internal, 4 MIDI, 2 smoothing), `+0x18` smoothin
   change: with someone at the keyboard that goes out as an edit, and in `stress_both` (both FLs
   restructuring at once) it once crossed the other value and left one volume different (the safety net
   leaves automated values out).
-- Tests: `live_test.py auto_clip auto_add auto_remove auto_hand slot_move`.
+- Some mixer volumes show an applied value only some ms later (REC_GetValue right after the write still gives the old
+  one; seen on tracks used by the automation and stress tests, and it moves along with the track; a deleted clip alone
+  doesn't cause it). Pulp kept that old value as the "echo" of its apply for `ECHO_MS` (2 s): someone turning back to it
+  in that time was never sent, and the FLs differed for good. The way back to the applied value itself, after turning it
+  away, was lost the same way on every knob. Now the echo is the applied value once FL shows it, and an edit here ends it
+  (mutes keep their own rule, FL's fade). Test: `knob_back`.
+- FL keeps **initial values** for automated knobs in the song: event 216, 12-byte records (u32 0, REC id, value). They
+  stay when the automation clip is deleted, and FL puts those knobs back to them on every project load (checked on
+  an FL outside a session). An automated knob is also reset when a channel is deleted. A member that loads the
+  song can then show such a knob at its initial value while the leader has a newer one.
+- That reset happens on each FL at the same moment. If one FL's reset went out as an edit, the others had the value
+  queued (mode 1) while their poll thread saw their own reset on a knob "held by a peer" and queued the old value
+  after it (mode 0): the old one won and the FLs differed (up to 26.12.22; a knob with an automation clip moved,
+  then a channel deleted). Now a slot counts the values it got from others (`peerSets`) and a put-back queued
+  before the newest one is skipped ("not put back: a newer value came in"); a refused lock puts back the newest
+  value from others too (`undo`). Test: `auto_reset`.
+- Tests: `live_test.py auto_clip auto_add auto_remove auto_hand auto_reset slot_move`.
 
 ## 6. Threads and locks
 
@@ -1658,6 +1683,9 @@ Hidden while FL is minimized or Show cursors is off, and where another window co
   (`g_haveSong` cleared).
 - Live (`live_test.py carry`, three FLs): B loads Fruity Delay 3 into an empty slot and at once asks for
   a re-sync; after B's reload A, B and C all have it, the same state.
+- A move also asks for a baseline on the track's empty slots, where it stayed due until a plugin came. A plugin put
+  there and followed by a reload before its state went out (`SETTLE_IDENT_MS`) then wasn't carried ("nothing the others
+  lack") and was lost; same fix in `do_snap`. Test: `carry_moved`.
 
 ### Testing with three FLs on one PC
 - Testers' problems showed with 3+ people; two members reloading at once only happens with three or more.

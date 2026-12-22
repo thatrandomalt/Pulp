@@ -659,20 +659,26 @@ def wav_in(p, i, tag):                                          # the .wav p's c
     for k in (0, 1):
         m = re.search(r'[A-Za-z]:\\[^\x00-\x1f]*?\.wav', s[k:].decode('utf-16le', 'replace'))
         if m and os.path.exists(m.group()): return open(m.group(), 'rb').read()
-def t_sample_drop():
-    wav = os.path.join(TMP, 'Pulp live drop.wav')
-    make_wav(wav, 600 + time.time() % 100)                      # new content each run: B downloads it
+def t_sample_drop(moved=False):
     i = next((i for i in range(len(chans(a))) if wav_in(a, i, 'a') is not None), None)   # a Sampler playing a .wav
     if i is None: print('   (no channel plays a .wav: skipped)'); return
+    wav = os.path.join(TMP, 'Pulp live drop.wav')               # (another name than it plays: the state must differ)
+    if 'Pulp live drop.wav'.encode('utf-16le') in chan_state_bytes(a, i, 'a'): wav = wav[:-4] + ' 2.wav'
+    make_wav(wav, 600 + time.time() % 100)                      # new content each run: B downloads it
     want, ch = open(wav, 'rb').read(), chans(a)[i]
     src, dst = (os.path.join(TMP, n) for n in ('pulp_live_sampler.fst', 'pulp_live_sampler2.fst'))
     a.call(V(a, 'SAVEPRESET'), a.mkstr(src), 32, ch, 1)
     fst_with_sample(src, dst, wav, replace=True)
+    if moved: add_named(a, 0, 'moves it'); i += 1; time.sleep(1.1)
     a.call(V(a, 'LOADPRESET'), a.mkstr(dst), 32, ch, 1)
     check('another sample into a Sampler', lambda: (wav_in(a, i, 'a') == want, True), lambda: (True, wav_in(b, i, 'b') == want), wait=15)
     # LoadPresetFile can leave FL's running-loads count (FLLOADS) raised; Pulp, which waits while FL loads, then
     # held everything on that FL for good
     check('...FL\'s load count back to 0', lambda: a.d(a.g(F(a, 0x15e3908))), lambda: 0)
+
+# The same just after the channel changed places: the silent baseline a move asks for came due between the load and
+# its state going out, took the new state for one the others have, and it never went.
+def t_sample_drop_moved(): t_sample_drop(True)
 
 # Any file a plugin loads travels: an SF2 Player with a soundfont from a user folder (B must download it:
 # restart_test.ps1 -NoLocalB). Its path is a Delphi short string in the plugin data (length byte, no end).
@@ -803,6 +809,41 @@ def t_mix_named_insert():
 def t_mix_move():
     mix_move(a, 3, 1)
     check('mixer: A moves track 3 right', lambda: mix_state(a), lambda: mix_state(b), wait=15)
+
+# Someone turns a knob and its number changes before their hold on it runs out (600 ms): the hold stayed under the old
+# number on the server and under the new one in every FL, so the knob sprang back for everyone else for good.
+def t_knob_held_moved():
+    vol = lambda t: mix_id(t, 0x1fc0)
+    def case(what, i, change, j):                               # B turns i, it becomes j (or j took its number)
+        rec_set(b, i, 3000); time.sleep(0.25); change(); time.sleep(3)
+        for n, p, v in (('A', a, 9000), ('B', b, 7000)):
+            rec_set(p, j, v); time.sleep(1.5)                   # (the other's turn: after this one's own hold)
+            check('held knob, %s: %s can turn it' % (what, n), lambda: (rec_get(a, j), rec_get(b, j)), lambda: (v, v), wait=2)
+    case('A inserts a track', vol(7), lambda: mix_insert(a, 2), vol(8))
+    case('B inserts a track', vol(9), lambda: mix_insert(b, 2), vol(10))
+    case('A moves its track', vol(11), lambda: mix_move(a, 11, 1), vol(12))
+    case('A deletes a track before it', vol(6), lambda: mix_delete(a, [2]), vol(5))
+    case('A deletes its track (the next one)', vol(8), lambda: mix_delete(a, [8]), vol(8))
+    add_named(a, len(chans(a)), 'held'); time.sleep(3)
+    n = len(chans(a)) - 1
+    case('A inserts a channel', n << 16, lambda: add_named(a, 0, 'before it'), (n + 1) << 16)
+
+# Back to a value within 2 s (ECHO_MS) of someone's edit: Pulp took it for its own apply's echo, so it never went out.
+# Back to the value from before theirs: only on tracks where FL shows an applied volume a moment later (some are, after
+# the automation tests); back to theirs, after turning it away: on all.
+def t_knob_back():
+    n = min(mix_count(a) - 2, 40)
+    for g in range(1, n + 1, 10):                               # (10 at once: under Pulp's bulk limit)
+        ts = range(g, min(g + 10, n + 1))
+        def turn(p, v, w):
+            for t in ts: rec_set(p, mix_id(t, 0x1fc0), v + t)
+            time.sleep(w)
+        def same(what, v):
+            check('tracks %d-%d, B back to %s' % (ts[0], ts[-1], what),
+                  lambda: [[rec_get(p, mix_id(t, 0x1fc0)) for t in ts] for p in (a, b)], lambda: [[v + t for t in ts]] * 2, wait=2)
+        turn(b, 3000 + g, 1.5); turn(a, 9000 + g, 1.0); turn(b, 3000 + g, 0); same('its own value', 3000 + g)
+        time.sleep(1); turn(a, 8000 + g, 0.9); turn(b, 5000 + g, 0.4); turn(b, 8000 + g, 0); same("A's value", 8000 + g)
+        time.sleep(1)
 
 # Moves travel as one reorder the others replay with FL's own move. Sent as each track's sends one by one,
 # FL refused routes that closed a loop with the half-moved matrix, and 24+ changed rows weren't sent at all.
@@ -1207,6 +1248,22 @@ def t_auto_hand():
     rec_set(a, v3, 2000)
     check('automated, stopped again: A\'s move reaches B', lambda: (rec_get(a, v3), rec_get(b, v3)), lambda: (2000, 2000), wait=5)
 
+# FL resets an automated knob in every FL at once when a channel goes. The first FL's reset goes out as an edit; the
+# others, taking their own for a local edit of a knob someone holds, put the old value back after it had come in.
+def t_auto_reset():
+    i = mix_id(4, 0x1fc0); ps = [p for p in (a, b, c) if p]; rounds = 8
+    if i not in [l[2] for l in links(a)]: a.call(F(a, 0x1191a50), i, 1, 0, 1, 1); time.sleep(3)
+    for k in range(rounds): add_named(a, 0, 'reset%d' % k)
+    time.sleep(4)
+    n = len(chans(a)); apart = []
+    for k in range(rounds):
+        v = 1000 + 37 * k
+        rec_set(a, i, v); time.sleep(0.8); a.call(F(a, 0x1004a60), 0, 0, 3); time.sleep(2)
+        got = [rec_get(p, i) for p in ps]
+        if len(set(got)) > 1: apart.append((v, got))
+    check('automated knob, a channel deleted: the same everywhere', lambda: apart, lambda: [], wait=0)
+    check('...and the channels', lambda: [len(chans(p)) for p in ps], lambda: [n - rounds] * len(ps), wait=5)
+
 # FL's "Move down" on a track's first effect swaps two slot objects inside the track (sub_1233B30); Pulp
 # took slot 0's object for the track and replayed it as a track deleted and inserted.
 CURSLOT = 0x15e2c38                                             # global -> the effect slot whose menu is open
@@ -1564,7 +1621,8 @@ def t_pl_solo_song():
     pos = os.path.getsize(LOG)
     open_song(a, A, path)
     check('playlist-soloed song: the others opened it', lambda: [logged(pos, p, 'PROJECT settled') for p in (B, C) if p], lambda: [True] * len(rest), wait=40)
-    check('...A opened it soloed', lambda: (plt(a, 33, 0xd4), [t for t, on in enumerate(pl_ons(a), 1) if on]), lambda: (1, [33]), wait=3)
+    check('...A opened it soloed', lambda: (plt(a, 33, 0xd4), [t for t, on in enumerate(pl_ons(a), 1) if on]),
+          lambda: (1, [t for t in range(1, 501) if t == 33 or plt(a, t, 0xd5)]), wait=3)   # (a mute-locked one stays on)
     check('...the others have every track on, no solo', lambda: [(sum(pl_ons(p)), any(plt(p, t, 0xd4) for t in range(1, 501))) for p in rest], lambda: [(500, False)] * len(rest), wait=5)
     check("...another song: B's track heights are that song's", lambda: pl_view(b, 47), lambda: pl_view(a, 47), wait=0)
     pl_solo(a, 33)
@@ -1931,17 +1989,24 @@ def t_keep_local():
     check("...and gets A's changes", lambda: rec_get(b, i), lambda: v, wait=4)
 
 # A plugin edit on B that hasn't gone out yet when B reloads the leader's project: B keeps it and everyone gets it.
-def t_carry():
+def t_carry(wait=0):
     if not need_c(): return
     t, s = empty_slot(a, b, c)
     pos = os.path.getsize(LOG)
     b.call(V(b, 'LOADPRESET'), b.mkstr(FD3_FST), 48, fx_slot(b, t, s), 0)
-    engine_cmd(B, GUI_RESYNC)                                   # at once: before B's state check sends it
+    time.sleep(wait); engine_cmd(B, GUI_RESYNC)                 # at once: before B's state check sends it
     check('carry: B reloads the leader\'s project', lambda: logged(pos, B, 'PROJECT settled', 40), lambda: True, wait=0)
     check('...B still has its new plugin', lambda: has_plug(b, t, s), lambda: 1, wait=10)
     check('...and so do A and C', lambda: (has_plug(a, t, s), has_plug(c, t, s)), lambda: (1, 1), wait=15)
     check('...the same state on all three', lambda: (plug_state(a, t, s, 'a'), plug_state(c, t, s, 'c')), lambda: (plug_state(b, t, s, 'b'),) * 2, wait=6)
     print('   (B: %s)' % ('its state put back after the load' if logged(pos, B, 'our state put back') else 'it went out before the load'))
+
+# The same in a track that changed places before: the baseline the move asked for waited on its empty slots until the
+# plugin came, and took it for one the others have.
+def t_carry_moved():
+    if not need_c(): return
+    mix_move(a, empty_slot(a, b, c)[0], 1); time.sleep(4)
+    t_carry(0.8)                                                # (that baseline comes within 0.5 s, the state goes out after 1.5)
 
 # Three people: C joins again. Only C loads; A and B keep what they are doing (B's plugin edit then isn't lost), and
 # C's safety net doesn't reload it straight after the join.
