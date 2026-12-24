@@ -162,6 +162,9 @@ static void view_restore(void);
 static void arr_known_take(void);
 static int  arr_count(void);
 static char *arr_obj(int arr);
+static int cur_arr(void);
+static unsigned char *clips_copy(int arr, unsigned *n);
+static void clip_fades_put(const unsigned char *was, unsigned n, int ch);
 static int g_haveSong;
 static volatile LONG g_projBusy;
 static int  project_for_another(const char *m);
@@ -336,6 +339,8 @@ static HINSTANCE g_hinst = NULL;
 #define CLIP_SEL_OFS  0x13         // bit 0x80 = SELECTED (client-only)
 #define CLIP_SEL_BIT  0x80
 #define CLIP_ID_OFS   0x20         // per-instance clip id (FL renumbers on add)
+#define CLIP_FADE_OFS 0x24         // FL's TPLFades: fade in ms, its tension, fade out ms, its tension, gain (floats),
+#define CLIP_FADE_SZ  0x18         //   flags (1 / 2: the fade in / out was set by hand, not an automatic crossfade)
 #define CLIPADD_VSLOT   1          // arr->vmt[1](arr, &rec) -> index (kept sorted by position)
 #define CLIPPURGE_VSLOT 3          // arr->vmt[3](arr): drop records marked deleted, free their resources
 #define PLFORM_VA     FLVA(PLFORM) // global -> var -> playlist form
@@ -1857,10 +1862,14 @@ static void do_load(const QItem *it) {
     if ((it->mode & LOAD_LINKS) || lf.has) links_drop(it->unit, it->a, it->b);   // the state's links replace this unit's
     progress_quiet(1);
     mh0 = it->unit == U_CH ? meta_chan_hash(it->a) : 0;
+    unsigned nclip = 0;
+    unsigned char *clips = it->unit == U_CH ? clips_copy(cur_arr(), &nclip) : NULL;   // (FL's load squeezes their fades)
     g_pulpLoad = 1;
     __try { r = loadpreset_call(g_loadPreset, w, unit_mask(it->unit), obj, LOADPRESET_NOEDITOR); }
     __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("LOAD faulted unit=%d %d/%d", it->unit, it->a, it->b); }
     g_pulpLoad = 0;
+    if (clips) clip_fades_put(clips, nclip, it->a);
+    free(clips);
     if (lf.has) links_sort();
     progress_quiet(0);
     dstr_free(w);
@@ -2832,6 +2841,28 @@ static void playlist_refresh(void) {
         void *form = **(void ***)(g_flBase + (PLFORM_VA - IMG_BASE));
         if (form) ((formfn_t)(g_flBase + (PLREFRESH_VA - IMG_BASE)))(form);
     } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("CLIPS refresh faulted"); }
+}
+
+// Loading an audio clip channel's state empties its sample for a moment: FL squeezes the fades of its clips in the open
+// arrangement into the one tick that leaves them (about 4 ms) and doesn't undo that when the sample is back. On someone
+// else's FL that looked like their edit, and the fades were gone for everyone. So Pulp puts them back after its loads
+// (was[0..n): the clips before; the load changes them in place, same order and ids).
+static void clip_fades_put(const unsigned char *was, unsigned n, int ch) {
+    int back = 0;
+    EnterCriticalSection(note_lock());
+    __try {
+        char *ca = arr_clips(cur_arr());
+        unsigned char *now = ca ? *(unsigned char **)(ca + CLIPS_DATA) : NULL;
+        if (!ca || *(unsigned *)(ca + CLIPS_COUNT) != n) n = 0;
+        for (; n; n--, now += CLIP_SIZE, was += CLIP_SIZE) {
+            if (*(uint32_t *)(now + 4) != ((uint32_t)ch << 16 | 0x5000u) || memcmp(now + CLIP_ID_OFS, was + CLIP_ID_OFS, 4) ||
+                !memcmp(now + CLIP_FADE_OFS, was + CLIP_FADE_OFS, CLIP_FADE_SZ)) continue;
+            memcpy(now + CLIP_FADE_OFS, was + CLIP_FADE_OFS, CLIP_FADE_SZ);
+            back++;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { logmsg("CLIPS fades faulted"); }
+    LeaveCriticalSection(note_lock());
+    if (back) { logmsg("CLIPS channel %d: the fades of %d clips put back after its load", ch, back); playlist_refresh(); }
 }
 
 // Replace playlist track g's clips in an arrangement with recs[0..n) (g < 0: every clip; main

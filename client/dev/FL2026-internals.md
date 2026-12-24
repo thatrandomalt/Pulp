@@ -715,7 +715,17 @@ Now:
   local input like params (`scan_clips`: `input_recent` while the change came in); one FL makes by itself
   is taken as the agreed state (`do_clipsnap` mode 1, "taken as known, not sent").
   The clip record itself is 0x58 bytes, all of it saved
-  (FLP event 233 holds them back to back) and synced: `+0x34` float is the clip's own stretch factor.
+  (FLP event 233 holds them back to back) and synced.
+- **Clip fades** are FL's `TPLFades` at `+0x24` (24 bytes): fade in ms, its tension, fade out ms, its tension, gain
+  (floats; the gain, `+0x34`, was noted here as a stretch factor before) and flags at `+0x38` (1 / 2: the fade in /
+  out was set by hand; without it it's an automatic crossfade, which FL recomputes). **Loading an audio clip
+  channel's state squeezes them:** the sample is empty for a moment, so FL limits the fades of all its clips in the
+  open arrangement to the one tick left (about 4 ms) and leaves them there when the sample is back. The clips'
+  lengths do come back. Up to 26.12.22.2, whenever someone changed an audio clip's channel, the others' FLs loaded
+  it, lost the fades, and (with someone at the keyboard) sent that as an edit: gone for everyone, the one who made
+  them too (testers, 2026-12-24). `do_load` now copies the clips first and puts the fades back (`clip_fades_put`,
+  log `CLIPS channel 3: the fades of 2 clips put back after its load`). Live: `clip_fades`. A tempo change keeps
+  them; FL's own loads (another sample dropped on the channel) squeeze them too, without Pulp as well.
 - Working in a kHs plugin's window used to send it at each check (and the other FL reloaded it: a
   glitch): the hash couldn't tell its zip times from an edit, and the first open of its editor after a
   load moved its size in the plugin record by a pixel. Both are left out now ("Window state" and "Zip
@@ -1799,5 +1809,7 @@ pl_solo_ends pl_view pl_solo_song`; `stress` changes these fields and solos too.
 ### Not synced, older than FL 2026
 - Playlist tracks (section 12, "Playlist tracks"): performance settings (`+0x40`..`+0x57`) and `+0xf0`. Height, locked
   height and collapsed are each person's own.
+- "Automatic crossfades (current project)": a byte global (setter `sub_D70C90` in 26.2.2). The fades it makes sync with
+  the clips, turning it on or off doesn't reach the others until they load the project.
 - Icons of channels (`+0x7c`) and mixer tracks (`+0x1c`): a playlist track's icon syncs, the copy FL gives the channel
   or mixer track linked to it doesn't.

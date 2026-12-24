@@ -175,6 +175,36 @@ def t_clip_self():
     check("...not sent to B", lambda: any('CLIPS sent' in l for l in log_since(pos, A)), lambda: False, wait=0)
     a.w(rec + 0x34, struct.pack('<f', 1.0)); time.sleep(3)      # (and back, as FL would: also not sent)
 
+# FL squeezes the fades of an audio clip channel's clips to one tick when the channel's state is loaded. Pulp loads one
+# whenever someone changes such a channel: their fades were gone here, and sent back as an edit, for everyone.
+AUDIO_FST = os.path.join(fl_dir(), r'Data\System\AudioTrack.fst')
+def t_clip_fades():
+    trk, dst = 477, os.path.join(TMP, 'pulp_live_fades%d.fst')
+    ps = [p for p in (a, b, c) if p]
+    for k in (0, 1):                                            # an audio clip channel, and its state with another sample
+        wav = os.path.join(TMP, 'Pulp live fades %d.wav' % k); make_wav(wav, 300 + 90 * k + time.time() % 50)
+        fst_with_sample(AUDIO_FST, dst % k, wav)
+    a.call(F(a, 0x1004230), -1, 0, 1); n = len(chans(a)) - 1
+    a.call(V(a, 'LOADPRESET'), a.mkstr(dst % 0), 32, chans(a)[n], 0)
+    check('audio clip channel', lambda: [len(chans(p)) for p in ps], lambda: [n + 1] * len(ps), wait=12); time.sleep(3)
+    ca = a.q(arr(a) + 0x14); vmt = a.q(ca); rec = a.alloc(0x58); a.call(va(a, a.q(vmt + 16)), ca, rec)
+    want = {0: struct.pack('<5fI', 100, .2, 250, .3, 1, 3), 960: struct.pack('<5fI', 0, 0, 400, 0, 1, 2)}
+    for pos in want:                                            # (its sample: 1 s)
+        a.w(rec, struct.pack('<IIIH', pos, n << 16 | 0x5000, 224, trk)); a.w(rec + 0x24, want[pos]); a.call(va(a, a.q(vmt + 8)), ca, rec)
+    a.call(V(a, 'PLREFRESH'), a.q(a.g(F(a, PLFORM))))
+    fades = lambda p: {struct.unpack_from('<I', r, 0)[0]: bytes(r[0x24:0x3c]) for r in clips(p)[1] if struct.unpack_from('<H', r, 12)[0] == trk}
+    check('clips with fades arrive', lambda: [fades(p) for p in ps], lambda: [want] * len(ps), wait=5); time.sleep(2)
+    pos = os.path.getsize(LOG)
+    a.call(V(a, 'LOADPRESET'), a.mkstr(dst % 1), 32, chans(a)[n], 1)   # A works in the channel (FL squeezes A's own: put back)
+    d = a.q(ca + 8)
+    for k in range(a.d(ca + 0x14)):
+        r = a.r(d + k * 0x58, 0x58); at = struct.unpack_from('<I', r, 0)[0]
+        if struct.unpack_from('<H', r, 12)[0] == trk: a.w(d + k * 0x58 + 0x24, want[at])
+    check('...the channel\'s state reaches the others', lambda: [any('PLUG applied unit=ch %d/' % n in l for l in log_since(pos, p.pid)) for p in ps[1:]],
+          lambda: [True] * (len(ps) - 1), wait=15)
+    time.sleep(4)
+    check('...everyone still has the fades', lambda: [fades(p) for p in ps], lambda: [want] * len(ps), wait=0)
+
 def plug_state(p, t, s, tag):                                   # the slot's .fst minus the wrapper header
     path = os.path.join(TMP, 'pulp_live_%s.fst' % tag)          # (the header holds each person's editor window)
     if os.path.exists(path): os.remove(path)
@@ -988,7 +1018,7 @@ def t_clip_hold():
     check('clips for a missing channel: held on B', lambda: any('name a channel this FL doesn\'t have yet' in l for l in log_since(pos, B)), lambda: True, wait=4)
     check('...and B still runs', lambda: len(chans(b)), lambda: n, wait=0)
     add_named(a, n, 'Held')                                     # the channel arrives at B (chan.add from A)
-    check('channel arrives: B applies the held clips', lambda: [c[:16] for c in clips(b, 0)[1] if c[12:14] == struct.pack('<H', 490)], lambda: [bytes(r[:16])], wait=10)
+    check('channel arrives: B applies the held clips', lambda: [c[:8] for c in clips(b, 0)[1] if c[12:14] == struct.pack('<H', 490)], lambda: [bytes(r[:8])], wait=10)   # (not its length: FL makes an uncut clip of an empty Sampler one tick when it redraws)
     x.send({'t': 'op', 'op': {'kind': 'clips.set', 'key': 'clips:0:490', 'arr': 0, 'trk': 490, 'data': ''}}); x.pump(2); x.close()
     check('...emptied again', lambda: [c for c in clips(b, 0)[1] if c[12:14] == struct.pack('<H', 490)], lambda: [], wait=5)
 

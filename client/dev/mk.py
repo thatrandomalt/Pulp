@@ -2,7 +2,7 @@
 # functions do: FL2026-internals.md). A, B = pids of the FLs restart_test.ps1 starts as "A" (leader)
 # and "B" (member), read from the engine log. An FL of another build (flrun.py) works too: its
 # addresses come from the engine's signatures (V(p, name) below).
-import ctypes, fl, json, struct, os, re, subprocess, sys, time
+import ctypes, fl, json, struct, os, re, subprocess, sys, time, zlib
 
 LOG = os.path.join(os.environ['TEMP'], 'pulp_engine.log')
 
@@ -98,7 +98,7 @@ TEST_SIGS = {
 }
 def test_vas(dll):                                              # TEST_SIGS found in dll (cached per DLL)
     st = os.stat(dll)
-    cache = os.path.join(os.environ['TEMP'], 'pulp_testvas_%d_%d.json' % (st.st_size, int(st.st_mtime)))
+    cache = os.path.join(os.environ['TEMP'], 'pulp_testvas_%d_%d_%08x.json' % (st.st_size, int(st.st_mtime), zlib.crc32(repr(TEST_SIGS).encode())))
     if os.path.exists(cache): return {int(k): v for k, v in json.load(open(cache)).items()}
     import pefile
     t = next(s for s in pefile.PE(dll, fast_load=True).sections if s.Name.rstrip(b'\0') == b'.text')
