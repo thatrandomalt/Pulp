@@ -4,6 +4,6 @@
 #define PULP_VER_Y 26
 #define PULP_VER_M 12
 #define PULP_VER_D 24
-#define PULP_VER_N 0               // that day's release number (fourth field of the file version)
-#define PULP_VERSION   "26.12.24"
-#define PULP_VERSION_W L"26.12.24"
+#define PULP_VER_N 2               // that day's release number (fourth field of the file version)
+#define PULP_VERSION   "26.12.24.2"
+#define PULP_VERSION_W L"26.12.24.2"
