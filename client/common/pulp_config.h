@@ -51,6 +51,7 @@ static int file_version(const wchar_t *file, WORD v[4]) {
 // (the engine's "Pulp window link" section has the formats).
 enum { GUI_STATUS = 1, GUI_LOG, GUI_CONNECT, GUI_DISCONNECT, GUI_HELLO, GUI_SETTINGS, GUI_ALERT, GUI_RESYNC, GUI_PEOPLE, GUI_ADMIN,
        GUI_SYNC, GUI_ITEMS, GUI_KEEP };   // sync options: the session's choices, the tracks / channels list, keep one local
+#define WM_PULP_FAULT (WM_APP + 0x54)      // engine -> window: save a dump of FL now (engine: fault_report); 1: saved
 enum { NET_OFF, NET_CONNECTING, NET_ON, NET_ERR };   // the connection state in GUI_STATUS
 
 // %APPDATA%: from the environment first. The engine reads its settings while FL starts up, and

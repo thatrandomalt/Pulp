@@ -1339,6 +1339,15 @@ target REC id, `+0x14` flags (8 internal, 4 MIDI, 2 smoothing), `+0x18` smoothin
   staying local, the shared folder, notes into new patterns while the other FL plays, automation
   clips and their links, an effect moved inside its track, a drifting plugin staying put, another sample loaded into a Sampler, a pattern made longer by someone else's notes, and a soloed song (123 checks, 18 of them the quick-change stress test; the last
   test opens a song). Run it after every port.
+- **A crash inside a plugin or FL**: FL catches the exception in its message loop, writes its crash log and ends. The
+  engine sees it first (`crash_veh`, a vectored handler) but can't tell yet whether anyone handles it, so `fault_report`
+  only asks pulp.exe's window (`WM_PULP_FAULT`) for a dump and waits for it: from outside (a dump from inside a process
+  with a held heap or loader lock can hang it), with the thread still where it failed. About 1 MB, with the failing code,
+  registers, all stacks and every module's version. pulp.exe keeps the one whose address FL's crash log names
+  (`fault_pick`) and deletes the rest when FL closes. Once per address, 6 per run, ever further apart; not for faults in
+  Pulp's own code or its poll thread, which reads FL's memory guarded. `modules_log` writes each newly loaded DLL that isn't
+  Windows' or FL's own to the log (`MODULE SPAN.vst3 3.23.0.0 (10681856 bytes)`). Plugins FL bridges run in another
+  process: neither covers them. Check: `crash_test.py`.
 - The engine writes `%TEMP%\pulp_crash_<pid>.dmp` on the first jump into unloaded code (on by default,
   `PULP_CRASHDUMP=0` turns it off); pulp.exe puts it into the crash report, and saves a hang report
   (a small dump of FL) after 8 s without an answer (`hang_watch`; `IsHungAppWindow` doesn't notice a

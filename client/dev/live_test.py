@@ -1132,7 +1132,9 @@ def chan_state_bytes(p, i, tag):
 # Pulp's partial downloads stay put, and a sample loaded from it keeps its path on the other side. The two
 # FLs on this PC each have their own (restart_test.ps1: PULP_SHARED_DIR).
 SH_A, SH_B = (os.path.join(TMP, 'pulp_shared_' + x) for x in 'AB')
-def rd(p): return open(p, 'rb').read() if os.path.exists(p) else None
+def rd(p):
+    try: return open(p, 'rb').read() if os.path.exists(p) else None
+    except PermissionError: return None                         # (being written right now: the check looks again)
 def engine_cmd(pid, kind, text=None):                           # what pulp.exe's window sends the engine (GUI_*)
     import ctypes, ctypes.wintypes as W
     u32 = ctypes.windll.user32

@@ -47,12 +47,14 @@
 #include "../common/pulp_version.h"
 #include <bcrypt.h>
 #include <dbghelp.h>
+#include <psapi.h>
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "version.lib")
 
 #define FL_MODULE    L"FLEngine_x64.dll"
 #define IMG_BASE     0x400000      // image base of the VAs below; runtime addr = module + (VA - IMG_BASE)
@@ -4677,7 +4679,7 @@ static void gui_log(const char *line) {
     static const char *const KEEP[] = { "PROJECT ", "SAMPLES uploaded", "SAMPLES downloaded", "SAMPLES gave up",
                                         "SAMPLES could not", "SAMPLES upload", "SAMPLES the server", "MIX ", "LOCK ",
                                         "PLUGIN ", "SYNC ", "SHARED ", "CARRY ", "KEEP " };
-    static const char *const NOISE[] = { "DETECT ", "APPLY ", "OP ", "CURSOR ", "PLUGFOCUS", "BEAT " };
+    static const char *const NOISE[] = { "DETECT ", "APPLY ", "OP ", "CURSOR ", "PLUGFOCUS", "BEAT ", "MODULE " };
     int i;
     if (g_logDetailed) {
         for (i = 0; i < (int)(sizeof(NOISE) / sizeof(NOISE[0])); i++) if (strncmp(line, NOISE[i], strlen(NOISE[i])) == 0) return;
@@ -9514,8 +9516,10 @@ static int mute_settled(Slot *s, uint32_t v, DWORD now) {
     return 1;
 }
 
+static volatile DWORD g_pollTid;
 static DWORD WINAPI pollThread(LPVOID p) {
     (void)p;
+    g_pollTid = GetCurrentThreadId();
     DWORD lastScan = GetTickCount(), lastBeat = GetTickCount();
     uint64_t lastMixH = 0;
     for (;;) {
@@ -13951,6 +13955,39 @@ static void sync_off_idle(void) {
 }
 
 // ---------------- boot ----------------
+// The plugins FL has loaded (every DLL that isn't Windows' or FL's own), with version and size: a crash report has to say
+// which build of a plugin it was. From engineMain, every 2 s: what is new since the last look.
+static void modules_log(void) {
+    static HMODULE was[2048], cur[2048];
+    static int nwas = 0;
+    wchar_t win[MAX_PATH], flp[MAX_PATH], path[MAX_PATH], *e;
+    DWORD need = 0, sz, h;
+    int i, j, n;
+    if (!K32EnumProcessModules(GetCurrentProcess(), cur, sizeof(cur), &need)) return;     // (a DLL came or went meanwhile)
+    n = (int)(min(need, sizeof(cur)) / sizeof(HMODULE));
+    GetWindowsDirectoryW(win, MAX_PATH);
+    GetModuleFileNameW(NULL, flp, MAX_PATH);
+    if ((e = wcsrchr(flp, L'\\')) != NULL) *e = 0;
+    for (i = 0; i < n; i++) {
+        VS_FIXEDFILEINFO *v = NULL;
+        WIN32_FILE_ATTRIBUTE_DATA fa = { 0 };
+        char ver[64] = "no version";
+        void *b;
+        UINT l;
+        for (j = 0; j < nwas && was[j] != cur[i]; j++) {}
+        if (j < nwas || !GetModuleFileNameW(cur[i], path, MAX_PATH) || !(e = wcsrchr(path, L'\\'))) continue;
+        if (_wcsnicmp(path, win, wcslen(win)) == 0) continue;
+        if (_wcsnicmp(path, flp, wcslen(flp)) == 0 && _wcsnicmp(path + wcslen(flp), L"\\Plugins\\VST", 12) != 0) continue;
+        if ((sz = GetFileVersionInfoSizeW(path, &h)) != 0 && (b = malloc(sz)) != NULL) {
+            if (GetFileVersionInfoW(path, 0, sz, b) && VerQueryValueW(b, L"\\", (void **)&v, &l) && v)
+                sprintf_s(ver, sizeof(ver), "%u.%u.%u.%u", HIWORD(v->dwFileVersionMS), LOWORD(v->dwFileVersionMS), HIWORD(v->dwFileVersionLS), LOWORD(v->dwFileVersionLS));
+            free(b);
+        }
+        GetFileAttributesExW(path, GetFileExInfoStandard, &fa);
+        logmsg("MODULE %S %s (%lu bytes)", e + 1, ver, fa.nFileSizeLow);
+    }
+    memcpy(was, cur, sizeof(HMODULE) * n); nwas = n;
+}
 static DWORD WINAPI engineMain(LPVOID p) {
     (void)p;
     logmsg("=== Pulp v." PULP_VERSION " - engine v4.7 (connect button + wss; params + plugin state + channels + native move + fx clear + notes + project files + playlist clips + unit locks + names/colors/routing + plugin locks + samples + markers/time signature + pattern markers/time signatures + pattern ops + plugin samples + focus + tempo/EQ/slot mix + per-channel/per-track locks + sample placeholders + plugin window checks + joined song folder/zip + mixer track insert/delete) loaded ===");
@@ -14092,10 +14129,40 @@ static DWORD WINAPI engineMain(LPVOID p) {
     }
     // This thread installed the main-thread hooks, and Windows removes a hook when the
     // thread that set it exits: it must stay alive for as long as FL runs.
-    for (;;) Sleep(INFINITE);
+    for (;;) { modules_log(); Sleep(2000); }
 }
 
 // ---------------- crash dump (always; PULP_CRASHDUMP=0 turns it off) ----------------
+// A fault in a loaded DLL (a plugin's, FL's...): FL ends over it ("has encountered an error and needs to restart"), or
+// whoever caused it handles it, which can't be told here. So nothing is written from inside, which could hang an FL that
+// would have gone on: pulp.exe's window saves the dump from outside while this thread waits, the code that failed still
+// on its stack (%TEMP%\pulp_fault_<pid>_<address>.dmp; launcher: fault_dump). If FL ends in that crash it goes into the
+// report, else it is deleted. Once per address, FAULT_MAX in all and ever further apart: some plugins fault on purpose.
+#define FAULT_MAX    6
+#define FAULT_GAP_MS 5000
+static void fault_report(EXCEPTION_POINTERS *ep, HMODULE m) {
+    static volatile LONG busy = 0;
+    static void *seen[FAULT_MAX];
+    static DWORD last;
+    static int n = 0;
+    char *at = (char *)ep->ExceptionRecord->ExceptionAddress;
+    wchar_t mod[MAX_PATH] = L"";
+    DWORD_PTR saved = 0;
+    int i;
+    if (m == (HMODULE)g_hinst || GetCurrentThreadId() == g_pollTid) return;   // our own guarded reads of FL's memory
+    if (InterlockedExchange(&busy, 1)) return;
+    for (i = 0; i < n && seen[i] != at; i++) {}
+    if (i == n && n < FAULT_MAX && (!n || GetTickCount() - last > (DWORD)FAULT_GAP_MS << n)) {
+        seen[n++] = at;
+        if (g_gui) SendMessageTimeoutW(g_gui, WM_PULP_FAULT, (WPARAM)GetCurrentProcessId() << 32 | GetCurrentThreadId(), (LPARAM)ep,
+                                       SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, &saved);
+        last = GetTickCount();
+        GetModuleFileNameW(m, mod, MAX_PATH);
+        logmsg("FAULT 0x%08lX in %S+0x%llx (thread %lu): %s", ep->ExceptionRecord->ExceptionCode, wcsrchr(mod, L'\\') ? wcsrchr(mod, L'\\') + 1 : mod,
+               (unsigned long long)(at - (char *)m), GetCurrentThreadId(), saved ? "dump saved, for the report if FL ends over it" : "no dump");
+    }
+    InterlockedExchange(&busy, 0);
+}
 // The first access violation at an address outside every loaded module (code that was unloaded,
 // e.g. a plugin's DLL) writes %TEMP%\pulp_crash_<pid>.dmp, then lets the exception go on as usual.
 // pulp.exe puts it in the crash report when FL ends (launcher: crash_collect).
@@ -14107,9 +14174,15 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     minidump_t dump;
     MINIDUMP_EXCEPTION_INFORMATION mx;
     HANDLE f;
-    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION &&
+        ep->ExceptionRecord->ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        ep->ExceptionRecord->ExceptionCode != EXCEPTION_INT_DIVIDE_BY_ZERO) return EXCEPTION_CONTINUE_SEARCH;
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCWSTR)ep->ExceptionRecord->ExceptionAddress, &m)) return EXCEPTION_CONTINUE_SEARCH;
+                           (LPCWSTR)ep->ExceptionRecord->ExceptionAddress, &m)) {
+        __try { fault_report(ep, m); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
     if (InterlockedExchange(&done, 1)) return EXCEPTION_CONTINUE_SEARCH;
     dump = (minidump_t)GetProcAddress(LoadLibraryW(L"dbghelp.dll"), "MiniDumpWriteDump");
     GetTempPathW(MAX_PATH, path);

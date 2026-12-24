@@ -381,7 +381,8 @@ because the plugin's own saved path is right everywhere; Pulp doesn't need to un
   sample it uses into the song folder's `Backups\` whenever it changed; the newest 20 per song are kept.
 - **Crash reports:** if FL crashes, Pulp's window logs it and saves
   `Documents\Pulp\Crash reports\FL crash <date time>.zip`: FL's crash log and startup log from that run,
-  Pulp's log for that FL, and a memory dump when FL jumped into a plugin that was already unloaded.
+  Pulp's log for that FL (it lists the plugins FL had loaded, with their versions) and a small memory dump of the
+  moment FL crashed. Pulp's window has to be open for the dump and the report.
 - **Hang reports:** if FL doesn't respond for 8 s, Pulp saves `FL hang <date time>.zip` there: a small
   dump with what every thread was doing, which is what's needed to find a freeze. FL may still recover.
   If FL is then closed while not responding, `FL not responding <date time>.zip` has the dump too, and

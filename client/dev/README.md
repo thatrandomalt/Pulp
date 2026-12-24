@@ -61,5 +61,7 @@ Porting to a new FL build (how the 26.1.7 addresses were found):
   project's LoadFile slot), `SaveChanStateMenuClick` (the `.fst` writer `SavePresetFile` and its masks).
 - Check everything live with the probe before trusting it: Hex-Rays can show the wrong global (the marker
   lock looked like `off_15E3D30[0]`; the instruction reads `0x15E3D40`).
-- `PULP_CRASHDUMP=1` makes the engine write `%TEMP%\pulp_crash_<pid>.dmp` on the first access violation in
-  unloaded code; `cdbX64 -z <dmp> -c ".ecxr; dps @rsp L90; q"` (WinDbg) shows who called it.
+- Crash reports have a dump of the fault FL ended over (`FL64 crash.dmp`), and Pulp's log in them names every plugin
+  with its version (`MODULE` lines) and each fault (`FAULT`). `crash_test.py` crashes a test FL inside a plugin to check it.
+- `PULP_CRASHDUMP=0` turns the dumps off. A jump into unloaded code is written by the engine itself, to
+  `%TEMP%\pulp_crash_<pid>.dmp`; `cdbX64 -z <dmp> -c ".ecxr; dps @rsp L90; q"` (WinDbg) shows who called it.

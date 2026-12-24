@@ -755,7 +755,7 @@ static void pick_projects_dir(HWND dlg) {
 // When our FL ends in a crash (an exception exit code, FL's own crash log, or Pulp's dump of a jump
 // into unloaded code) everything that helps goes into Documents\Pulp\crash reports\FL crash
 // <date time>.zip: FL's crash logs and its startup log from that run (FL's user data folder,
-// Support\Logs), Pulp's log lines for that FL and Pulp's dump.
+// Support\Logs), Pulp's log lines for that FL (its MODULE lines: the plugins' versions) and Pulp's dumps.
 typedef struct { wchar_t *src[64], *name[64]; int n; } FileList;
 static void list_add(FileList *L, const wchar_t *src, const wchar_t *name) {
     if (L->n < 64) { L->src[L->n] = _wcsdup(src); L->name[L->n] = name ? _wcsdup(name) : NULL; L->n++; }
@@ -853,18 +853,75 @@ static DWORD WINAPI hang_watch(LPVOID p) {
     return 0;
 }
 
+// ---- the dump of a crash ----
+// Something in our FL faulted and its engine asks for a dump while that thread waits (engine: fault_report; at: its
+// EXCEPTION_POINTERS, in FL): %TEMP%\pulp_fault_<pid>_<address>.dmp. Kept only if FL ends over it (fault_pick).
+static int fault_dump(DWORD pid, DWORD tid, EXCEPTION_POINTERS *at) {
+    MINIDUMP_EXCEPTION_INFORMATION mx;
+    EXCEPTION_POINTERS ep;
+    EXCEPTION_RECORD er;
+    wchar_t path[MAX_PATH], tmp[MAX_PATH];
+    HANDLE f;
+    int ok;
+    if (!g_flProc || pid != g_flPid || !ReadProcessMemory(g_flProc, at, &ep, sizeof(ep), NULL) ||
+        !ReadProcessMemory(g_flProc, ep.ExceptionRecord, &er, sizeof(er), NULL)) return 0;
+    GetTempPathW(MAX_PATH, tmp);
+    swprintf_s(path, MAX_PATH, L"%spulp_fault_%lu_%016llX.dmp", tmp, pid, (unsigned long long)er.ExceptionAddress);
+    f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    mx.ThreadId = tid; mx.ExceptionPointers = at; mx.ClientPointers = TRUE;
+    ok = MiniDumpWriteDump(g_flProc, pid, f, (MINIDUMP_TYPE)(MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory |
+                           MiniDumpWithUnloadedModules), &mx, NULL, NULL);
+    CloseHandle(f);
+    if (!ok) DeleteFileW(path);
+    return ok;
+}
+// Of pid's fault dumps the one FL's crash logs (in L) name the address of, else the newest -> best ("": none). The others
+// were handled by whoever caused them: deleted.
+static void fault_pick(const FileList *L, DWORD pid, wchar_t *best) {
+    wchar_t pat[MAX_PATH], path[MAX_PATH], tmp[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    FILETIME bt = { 0 };
+    HANDLE h;
+    int named = 0;
+    best[0] = 0;
+    GetTempPathW(MAX_PATH, tmp);
+    swprintf_s(pat, MAX_PATH, L"%spulp_fault_%lu_*.dmp", tmp, pid);
+    if ((h = FindFirstFileW(pat, &fd)) == INVALID_HANDLE_VALUE) return;
+    do {
+        static char txt[1 << 16];
+        char at[32];
+        int i, hit = 0;
+        swprintf_s(path, MAX_PATH, L"%s%s", tmp, fd.cFileName);
+        sprintf_s(at, sizeof(at), "%.16S", wcsrchr(fd.cFileName, L'_') + 1);
+        for (i = 0; L && i < L->n && !hit; i++) {
+            FILE *f = NULL;
+            size_t n;
+            if (_wfopen_s(&f, L->src[i], L"rb") != 0 || !f) continue;
+            n = fread(txt, 1, sizeof(txt) - 1, f); txt[n] = 0;
+            fclose(f);
+            hit = strstr(txt, at) != NULL;
+        }
+        if (L && (hit > named || (hit == named && CompareFileTime(&fd.ftLastWriteTime, &bt) > 0))) {
+            if (best[0]) DeleteFileW(best);
+            wcscpy_s(best, MAX_PATH, path); bt = fd.ftLastWriteTime; named = hit;
+        } else DeleteFileW(path);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
 static void crash_collect(HWND dlg, HANDLE proc) {
     FILETIME start, e, k, u;
     DWORD code = 0, pid = GetProcessId(proc), sz = sizeof(wchar_t) * MAX_PATH;
     wchar_t ud[MAX_PATH], dir[MAX_PATH * 2], tmp[MAX_PATH], log[MAX_PATH], zip[MAX_PATH * 2], msg[MAX_PATH * 3];
-    wchar_t hang[MAX_PATH];
+    wchar_t hang[MAX_PATH], fault[MAX_PATH];
     FileList L;
     SYSTEMTIME t;
     int i, n, crashed, closedHung;
     memset(&L, 0, sizeof(L));
     GetTempPathW(MAX_PATH, tmp);
     swprintf_s(hang, MAX_PATH, L"%spulp_hang_%lu.dmp", tmp, GetProcessId(proc));
-    if (!GetExitCodeProcess(proc, &code) || !GetProcessTimes(proc, &start, &e, &k, &u)) { DeleteFileW(hang); return; }
+    if (!GetExitCodeProcess(proc, &code) || !GetProcessTimes(proc, &start, &e, &k, &u)) { DeleteFileW(hang); fault_pick(NULL, pid, fault); return; }
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Image-Line\\Shared\\Paths", L"Shared data", RRF_RT_REG_SZ, NULL, ud, &sz) != ERROR_SUCCESS) {
         SHGetFolderPathW(NULL, CSIDL_PERSONAL, NULL, 0, ud);
         wcscat_s(ud, MAX_PATH, L"\\Image-Line");
@@ -884,7 +941,9 @@ static void crash_collect(HWND dlg, HANDLE proc) {
     // 0xCFFFFFFF: Windows closed FL while it wasn't responding ("Close the program"); Task Manager gives 1
     closedHung = code == 0xCFFFFFFFu;
     crashed = L.n > 0 || (code >= 0xC0000000u && code < 0xD0000000u);      // an exception code
+    fault_pick(crashed ? &L : NULL, pid, fault);
     if (crashed) {
+        if (fault[0]) list_add(&L, fault, L"FL64 crash.dmp");
         swprintf_s(dir, MAX_PATH * 2, L"%s\\FL Studio\\Support\\Logs\\Startup", ud);
         add_newer(&L, dir, &start, 1);
         swprintf_s(log, MAX_PATH, L"%spulp_log_%lu.txt", tmp, pid);
@@ -903,6 +962,7 @@ static void crash_collect(HWND dlg, HANDLE proc) {
         main_log(dlg, msg);
     }
     DeleteFileW(hang);
+    if (fault[0]) DeleteFileW(fault);
     for (i = 0; i < L.n; i++) { free(L.src[i]); free(L.name[i]); }
 }
 
@@ -1989,6 +2049,9 @@ static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(dlg, DWLP_MSGRESULT, TRUE);
         return TRUE;
     }
+    case WM_PULP_FAULT:                  // something in our FL faulted: that thread waits for this
+        SetWindowLongPtrW(dlg, DWLP_MSGRESULT, fault_dump((DWORD)(wp >> 32), (DWORD)wp, (EXCEPTION_POINTERS *)lp));
+        return TRUE;
     case WM_TIMER:
         if (wp == ATTACH_TIMER) { attach_tick(dlg); return TRUE; }
         break;
