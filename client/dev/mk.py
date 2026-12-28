@@ -63,9 +63,10 @@ def file_ver(path):                                             # (a, b, c, d) o
     return ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff
 
 # Struct layouts that moved (the engine's g_lay): offsets here are FL 26.1's. FL 26.2: mixer records are 0x1578
-# apart with every field +8 (mix_rec points 8 in, so 26.1 offsets work on it), channel fields past 0x32e +8 (CH).
+# apart with every field +8 (mix_rec points 8 in, so 26.1 offsets work on it), channel fields past 0x330 +8 (CH);
+# 26.2.3: another +0x10 for a channel's or effect slot's fields past its first 0x120 bytes (CH too).
 def new_lay(p): return p.ver[:2] >= (26, 2)
-def CH(p, off): return off + 8 if new_lay(p) and off > 0x32e else off
+def CH(p, off): return off + (8 if new_lay(p) and off > 0x330 else 0) + (0x10 if p.ver[:3] >= (26, 2, 3) and off > 0x120 else 0)
 
 # Address `name` in p's FL: the signature's, or (26.1.7.5654) the constant below.
 def V(p, name):
@@ -80,7 +81,7 @@ ROWS = {int(v, 16): n for n, v in re.findall(r'^FLA\((\w+),\s*(0x[0-9a-fA-F]+)',
         os.path.dirname(os.path.abspath(__file__)), '..', 'engine', 'fl_addrs.h')).read(), re.M)}
 # 26.1.7.5654 VA -> [off, nx, pattern] (as in fl_addrs.h: off < 0 = the function's first bytes, else a rip-relative
 # reference to it). Made by flsigs_joint.py's joint() / by_reference() from 26.1.7.5654 and 26.2.1.5875; found once
-# in 26.2.2.5885 too.
+# in 26.2.2.5885 and 26.2.3.5893 too.
 TEST_SIGS = {
     0xf82530: [-1, 0, "53 48 83 ec 20 89 cb b9 1c 00 00 00 e8 ?? ?? ?? ?? 48 89 c1 48 c7 01 00"],   # new link record
     0xf825b0: [-1, 0, "55 53 48 83 ec 18 48 8b ec b2 01 4d 33 c0 44 8b 49 10 41 83 e9 02 44 89"],   # links sort

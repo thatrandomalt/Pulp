@@ -1476,9 +1476,23 @@ SETPROJ, BUSYBEGIN, BUSYEND, MIXCOLOR, PATREFRESH, MIXFOCUS and MIDIINCB failed 
   every field it touches moved) or a global gets a reference instead. All 83 rows match both; the VAs
   stay 26.1.7's (`PULP_FL_BUILD`, the oldest supported build). `t_groups` resolves the table on the
   installed FL and on `C:\FL Studio 2026 (26.1.7)` if that copy is there.
-- **The next build:** `flsigs.py --json` with `FLRE_DLL=<new dll>` lists what still matches; find the rest
-  (the diff above), then `flsigs_joint.py` with the oldest supported DLL and the new one. If a struct moved
-  again, `g_lay` needs another entry; the sanity checks catch the mixer and channel ones.
+- **The next build:** `flsigs.py --json` with `FLRE_DLL=<new dll>` lists what still matches; `fldiff.py` finds
+  the rest and the fields that moved. A few failed rows: wildcard the bytes that differ by hand, then check that
+  `flsigs.py --json` finds every row in every build's DLL. Many: `flsigs_joint.py` with the oldest supported DLL and
+  the new one. If a struct moved again, `g_lay` needs another entry; the sanity checks catch the mixer and channel ones.
+
+### FL 26.2.3 (26.2.3.5893)
+A point release that moved fields: 2 of the 89 rows failed (REC, CHSELECT), so Pulp 26.12.24.2 and older run with
+sync off in it. `fldiff.py` against 26.2.2.5885: 57,146 functions paired, 1,249 of them changed.
+- **What moved:** the plugin holder (the base of channels and effect slots) grew by 0x10 in its first 0x120 to 0x140
+  bytes, so everything after it is +0x10 (`g_lay.hold`): `CHAN_FORM` 0x150 -> 0x160, the channel's mixer track 0x258 ->
+  0x268, `CH_SELECTED` 0x32c -> 0x33c, `CH_ON` 0x32e -> 0x33e, sample 0x330 -> 0x340, `CH_KEYNAMES` 0x768 -> 0x778, `CH_ID` / index 0x79c ->
+  0x7ac, `CH_GRID` 0x7b4 -> 0x7c4, `CH_PRESOLO` / `CH_SOLOSKIP` 0x899 / 0x89a -> 0x8a9 / 0x8aa. `CH_NAME`, `CH_COLOR`,
+  `PLUG_NPARAMS` and `FX_FORMREF` come before it and stayed.
+- **What didn't:** mixer track records, main form, playlist and piano roll forms, patterns, clips, and the vmt slots.
+- **Signatures:** REC's locals moved on its stack and CHSELECT reads `CH_SELECTED`; both patterns now have those bytes
+  wild, and all 89 rows match once in 26.1.7.5654, 26.2.1.5875, 26.2.2.5885 and 26.2.3.5893.
+- `g_lay` goes by the version, 26.2.3 and up. The tests' `CH(p, off)` (`mk.py`) does the same.
 
 ### Mouse arrows (`cur`)
 Each FL sends where its mouse is over the piano roll or playlist grid (`cursor_poll`, every `CUR_SEND_MS`

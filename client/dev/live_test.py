@@ -364,7 +364,7 @@ def wait_reload(p):
     while reloading(pid) and time.time() - t0 < 15: time.sleep(0.2)
 def chan_step(p, i, d):                                         # FL's move selected (4 up / 5 down) with only channel i
     wait_reload(p)
-    for k, c in enumerate(chans(p)): p.w(c + 0x32c, bytes([k == i]))
+    for k, c in enumerate(chans(p)): p.w(c + CH(p, 0x32c), bytes([k == i]))
     p.call(F(p, 0x1042800), p.q(p.g(F(p, 0x15e14a0))), 4 if d < 0 else 5, p.d(p.g(F(p, 0x15e3a60))), 1)
 def rack(p): return [(n, target(p, i)) for i, n in enumerate(chan_names(p))]
 def t_chan_wheel():
@@ -617,7 +617,7 @@ def t_pl_view():
 
 def t_chan_order():
     cs = chans(a)
-    for i, c in enumerate(cs): a.w(c + 0x32c, bytes([i == len(cs) - 1]))
+    for i, c in enumerate(cs): a.w(c + CH(a, 0x32c), bytes([i == len(cs) - 1]))
     a.call(F(a, 0x1042800), a.q(a.g(F(a, 0x15e14a0))), 4, a.d(a.g(F(a, 0x15e3a60))), 1)   # move selected up
     check('channel reorder', lambda: chan_names(a), lambda: chan_names(b), wait=5)
 
@@ -1421,8 +1421,8 @@ def t_midi_input():
 
 # An MP3 / FLAC / OGG sample gets a silent placeholder of its length, as WAV / AIFF do (FL's loader goes by the
 # content, so a WAV under its name loads). Needs B to download: restart_test.ps1 -NoLocalB. A Sampler's frame
-# count is at *(ch + 0x330) + 0x94.
-def smp_frames(p, c): s = p.q(c + 0x330); return p.d(s + 0x94) if s else None
+# count is at *(ch + CH(0x330)) + 0x94.
+def smp_frames(p, c): s = p.q(c + CH(p, 0x330)); return p.d(s + 0x94) if s else None
 def t_sample_compressed():
     import subprocess
     if not os.environ.get('ISO_NOLOCAL_B') and not os.environ.get('PULP_TEST_NOLOCAL_B'):
@@ -1923,7 +1923,7 @@ def t_glow():
     objs = [('channel', chans(a)[0])] + ([('effect', fx_slot(a, 1, 0))] if has_plug(a, 1, 0) else [])
     for what, o in objs:
         was = forms(); show = va(a, a.q(a.q(o) + 0xE0)); a.call(show, o, 1); time.sleep(1.5)
-        form = a.q(o + 0x150) if what == 'channel' else a.q(a.q(o + 0xb8) + 8)
+        form = a.q(o + CH(a, 0x150)) if what == 'channel' else a.q(a.q(o + 0xb8) + 8)
         h = a.d(form + 0x45c)
         check("glow: %s's plugin window is at the offset" % what, lambda: h in forms() and h != 0, lambda: True, wait=0)
         if h not in was: a.call(show, o, 0)
@@ -2155,7 +2155,7 @@ def plug_name(p, t, s):                                         # the plugin's n
     return next((bytes(v).decode('utf-16-le').strip(chr(0)) for e, v in events(open(f, 'rb').read()) if e == 201), '?')
 
 # Piano roll keys someone renamed on a channel (FL 26): the others see the names; no plugin is reloaded for it.
-def key_map(p, ch): return p.q(chans(p)[ch] + (0x768 if new_lay(p) else 0x764))
+def key_map(p, ch): return p.q(chans(p)[ch] + CH(p, 0x764) - 4 * new_lay(p))   # (0x764, 26.2 0x768, 26.2.3 0x778)
 def key_names(p, ch):
     it = p.q(key_map(p, ch) + 8); r = {}
     for k in range(p.d(it - 8) if it else 0):

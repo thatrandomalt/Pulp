@@ -75,8 +75,9 @@ static char    g_syncOff[1024];    // "" = sync on; else why it's off (FL addres
 static wchar_t g_flBuild[32];      // FLEngine_x64.dll's file version
 // Struct layouts that moved between FL lines (fl_addrs_resolve picks by FL's version; FL2026-internals.md
 // "FL 26.2"): the mixer track record (its stride; every field +8 in 26.2), channel object fields past 0x32e
-// (+8), main form fields (+0x18). FL 26.1's by default.
-static struct { int mixStride, mix, ch, form, nfx; } g_lay = { 0x1478, 0, 0, 0, 10 };   // nfx: effect slots per mixer track
+// (+8), main form fields (+0x18); 26.2.3: every plugin holder (channel, effect slot) field past its first 0x120
+// bytes (+0x10: `hold`, in `ch` too). FL 26.1's by default.
+static struct { int mixStride, mix, hold, ch, form, nfx; } g_lay = { 0x1478, 0, 0, 0, 0, 10 };   // nfx: effect slots per mixer track
 #define REC_RVA      (FLVA(REC) - IMG_BASE) // ProcessRECEvent(eventId, value, flags)
 #define MUTE_RVA     (FLVA(MUTE) - IMG_BASE) // setTrackEnabled(track, enabled: 1/0, -1 toggle)
 #define MIXARR_VA    FLVA(MIXARR)  // global: pointer to mixer track array (502 records, stride MIX_STRIDE)
@@ -298,7 +299,7 @@ static HINSTANCE g_hinst = NULL;
 #define MOVE_UP       4            //   mode 4 = move selected up, 5 = down, 1..3 = sorts
 #define MOVE_FLAGS    1            //   bit 1 = close undo group; bit 2 = take selection from the rack UI (not wanted)
 #define CHANFILT_VA   FLVA(CHANFILT) // global: channel list of the rack's current filter group (same layout)
-#define CH_SELECTED   0x32c        // channel object: selected byte (what ReorderChannels moves)
+#define CH_SELECTED   (g_lay.hold + 0x32c) // channel object: selected byte (what ReorderChannels moves)
 // ---- notes (per pattern: a flat array of 24-byte records, same layout as FLP event 224) ----
 #define PATARR_VA     FLVA(PATARR) // global: pointer to the static pattern table (stride 0xC0)
 #define PAT_STRIDE    0xC0
@@ -557,7 +558,7 @@ static uint32_t mute_get(int t, int solo) {
 // shape (one channel on, the rest off, CH_SOLOSKIP aside), and CH_PRESOLO stays behind after it. So Pulp takes a
 // solo as on from the toggle until that shape is gone, and meanwhile a channel's on/off as the others know it is
 // its CH_PRESOLO.
-#define CH_ON        0x32e         // byte: the channel is on (FL's isChannelSolo reads it)
+#define CH_ON        (g_lay.hold + 0x32e) // byte: the channel is on (FL's isChannelSolo reads it)
 #define CH_PRESOLO   (g_lay.ch + 0x891) // byte: its on/off from before a solo, put back on unsolo: 2 on, 1 off, 0 none
 #define CH_SOLOSKIP  (g_lay.ch + 0x892) // byte: solo leaves this channel alone
 #define IS_CH_MUTE(id) ((id) < 0x70000000u && ((id) >> 16) < MAX_CH && ((id) & 0xFFFFu) == 7)   // REC_Chan_Mute: on/off
@@ -3374,7 +3375,7 @@ static int meta_valid(int type, int i) {
 
 // A channel's own names for piano roll keys (right-click a key > Rename; FL 26, FLP event 0xC0000102): a Delphi
 // dictionary key -> string on the channel. Its items: 16 bytes each, { hash (-1: free), key, UnicodeString }.
-#define CH_KEYNAMES   (g_lay.ch ? 0x768 : 0x764)
+#define CH_KEYNAMES   (g_lay.hold + (g_lay.ch ? 0x768 : 0x764))
 #define PRFORM_VA     FLVA(PRFORM)     // global -> var -> piano roll form (NULL until first opened)
 #define KEYNAME_VA    FLVA(KEYNAME)    // SetKeyName(dictionary, key, UnicodeString)
 #define KEYDEL_VA     FLVA(KEYDEL)     // RemoveKeyName(dictionary, key)
@@ -7195,7 +7196,7 @@ static void glow_paint(int pl, DWORD now) {
 // lights up the window it is in: that channel's plugin / settings window or that effect's window when open, else
 // the channel rack / mixer. A frame plus a light tint in their color, fading like the notes. Main thread only.
 #define FRAME_MAX   8
-#define CHAN_FORM   0x150         // channel / mixer slot object: its plugin window (TPluginForm; FL 25 had it at 0xb8)
+#define CHAN_FORM   (g_lay.hold + 0x150) // channel / mixer slot object: its plugin window (TPluginForm; FL 25 had it at 0xb8)
 typedef struct { HWND target, ov; COLORREF c; DWORD at; } FrameGlow;
 static FrameGlow g_frame[FRAME_MAX];
 
@@ -7792,7 +7793,6 @@ static void plugfocus_poll(DWORD now) {
 // record (its bytes move with it when patterns shift).
 #define PATSELECT_VA FLVA(PATSELECT) // SelectPattern(pattern): what "jump to pattern" (MIDI scripts) calls
 #define CHSELECT_VA  FLVA(CHSELECT) // SetChannelSelected(channel, on): the channel rack's selection light
-#define CH_SELECTED  0x32c         // channel object: byte, selected
 typedef struct { void *ch[MAX_CH]; unsigned char on[MAX_CH]; int n, pat; unsigned char patRec[PAT_STRIDE]; } SelSnap;
 static SelSnap g_sel;
 static int cur_pat(void);
@@ -13843,6 +13843,7 @@ static int fl_addrs_resolve(void) {
     swprintf_s(g_flBuild, 32, L"%u.%u.%u.%u", v[0], v[1], v[2], v[3]);
     ours = wcscmp(g_flBuild, PULP_FL_BUILD) == 0;
     if (v[0] > 26 || (v[0] == 26 && v[1] >= 2)) { g_lay.mixStride = 0x1578; g_lay.mix = 8; g_lay.ch = 8; g_lay.form = 0x18; g_lay.nfx = 25; }   // FL 26.2
+    if (v[0] > 26 || (v[0] == 26 && (v[1] > 2 || (v[1] == 2 && v[2] >= 3)))) { g_lay.hold = 0x10; g_lay.ch = 0x18; }   // FL 26.2.3
     for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
         if (memcmp(sh[i].Name, ".text", 6) == 0) { g_flText = (unsigned char *)g_flBase + sh[i].VirtualAddress; g_flTextN = sh[i].Misc.VirtualSize; }
     for (i = 0; i < FA_N; i++) {
@@ -13990,6 +13991,7 @@ static void modules_log(void) {
 }
 static DWORD WINAPI engineMain(LPVOID p) {
     (void)p;
+    g_pollTid = GetCurrentThreadId();      // (until pollThread runs) its first rescans can come before FL has a channel list
     logmsg("=== Pulp v." PULP_VERSION " - engine v4.7 (connect button + wss; params + plugin state + channels + native move + fx clear + notes + project files + playlist clips + unit locks + names/colors/routing + plugin locks + samples + markers/time signature + pattern markers/time signatures + pattern ops + plugin samples + focus + tempo/EQ/slot mix + per-channel/per-track locks + sample placeholders + plugin window checks + joined song folder/zip + mixer track insert/delete) loaded ===");
 
     HMODULE fl = NULL;

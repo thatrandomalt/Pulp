@@ -27,7 +27,7 @@
 #define PULP_FL_MAJOR  26                   // FL Studio 2026 = file version 26.x
 #define PULP_FL_BUILD  L"26.1.7.5654"       // the build engine/fl_addrs.h's VAs were taken from (the oldest supported):
                                             // other builds run on the signatures alone (the engine checks)
-#define PULP_FL_TESTED L"26.1.7.5654 and 26.2.1.5875"   // the builds the signatures were made on (README.md)
+#define PULP_FL_TESTED L"26.1.7.5654 to 26.2.3.5893"   // the builds the signatures were checked on (README.md)
 
 // File version a.b.c.d of an exe/dll; 0 if it has none.
 static int file_version(const wchar_t *file, WORD v[4]) {
