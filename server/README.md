@@ -34,8 +34,8 @@ Content-addressed by SHA-256. Auth: header `x-pulp-key` = SHA-256 hex of the pas
 On fly.io the disk is reset when the machine stops, which is fine for a cache. Sample downloads
 count towards fly.io's outbound data transfer.
 
-## Run locally
-Requires Node.js 20+.
+## Run it
+Use the `server` folder of the same Pulp version everyone has. Requires Node.js 20+.
 ```bash
 npm install
 npm run build
@@ -58,6 +58,23 @@ Limits (the same in Pulp's built-in host, `client/launcher/host.c`):
 
 A connection that hasn't joined a session after 20 s is closed. `client/dev/server_limits.py
 <host:port> <password> <max people>` checks them all against a fresh server.
+
+## Open it to others
+Give people your address and the password: `ws://<your-LAN-IP>:8080` on the same network, `ws://<your-public-IP>:8080`
+over the internet (forward TCP port 8080 to this machine), or `localhost:8080` for a test on one PC.
+
+The server speaks plain `ws://`. For `wss://`, put it behind a reverse proxy that handles HTTPS and WebSockets (Caddy,
+nginx, a cloud load balancer) and forwards to port 8080. The proxy must pass plain HTTP requests too (sample files use
+`/blob/...` on the same port) and allow large request bodies. IP bans go by the address the connection comes from, which
+behind a proxy is the proxy's (on fly.io, the `Fly-Client-IP` header is used).
+
+Restarting the server ends its sessions and lifts IP bans. Run a single instance.
+
+## Docker
+```bash
+docker build -t pulp-server server
+docker run -p 8080:8080 -e PULP_PASSWORD=pick-a-password pulp-server
+```
 
 ## Deploy to fly.io
 ```bash
