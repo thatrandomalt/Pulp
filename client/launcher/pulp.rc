@@ -80,7 +80,7 @@ BEGIN
     DEFPUSHBUTTON   "Close", IDOK, 280, 248, 50, 14
 END
 
-IDD_SETTINGS DIALOGEX 0, 0, 300, 196
+IDD_SETTINGS DIALOGEX 0, 0, 300, 208
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Pulp settings"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -101,7 +101,9 @@ BEGIN
     AUTOCHECKBOX    "Detailed log (everything sent and received, for whoever helps)", IDC_S_DETAIL, 14, 141, 270, 10
     PUSHBUTTON      "Crash reports", IDC_M_CRASHES, 14, 154, 62, 14
     PUSHBUTTON      "Clear cache...", IDC_M_CLEARCACHE, 80, 154, 62, 14
-    DEFPUSHBUTTON   "Close", IDOK, 240, 177, 54, 14
+    AUTOCHECKBOX    "Show on Discord that I'm in a session (no names)", IDC_S_DISCORD, 14, 179, 222, 10
+    AUTOCHECKBOX    "...with the song's name and tempo", IDC_S_DCSONG, 26, 192, 210, 10
+    DEFPUSHBUTTON   "Close", IDOK, 240, 189, 54, 14
 END
 
 IDD_HOSTOPTS DIALOGEX 0, 0, 300, 104

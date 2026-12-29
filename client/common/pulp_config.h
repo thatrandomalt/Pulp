@@ -10,6 +10,8 @@
 //   song_name      name for an untitled project the session leader starts with (optional)
 //   log_detailed   1: the detailed log (every op, a structure digest; Pulp's window shows nearly every line)
 //   host_leaderctl 1: hosting without joining, the session leader may use the people controls too  - launcher
+//   discord        0: no Discord status (launcher/discord.h)
+//   discord_song   1: ...with the song's name and tempo
 //   auto_update    0: pulp.exe doesn't look for a newer Pulp on GitHub when it starts (launcher/update.h)
 // The file is created as UTF-16 so the profile API keeps non-ASCII paths and names.
 #pragma once
@@ -50,7 +52,8 @@ static int file_version(const wchar_t *file, WORD v[4]) {
 // pulp.exe's window <-> the engine in FL: WM_COPYDATA, dwData = one of these, UTF-8 text
 // (the engine's "Pulp window link" section has the formats).
 enum { GUI_STATUS = 1, GUI_LOG, GUI_CONNECT, GUI_DISCONNECT, GUI_HELLO, GUI_SETTINGS, GUI_ALERT, GUI_RESYNC, GUI_PEOPLE, GUI_ADMIN,
-       GUI_SYNC, GUI_ITEMS, GUI_KEEP };   // sync options: the session's choices, the tracks / channels list, keep one local
+       GUI_SYNC, GUI_ITEMS, GUI_KEEP,     // sync options: the session's choices, the tracks / channels list, keep one local
+       GUI_SONG };                        // the song's tempo and name (the Discord status)
 #define WM_PULP_FAULT (WM_APP + 0x54)      // engine -> window: save a dump of FL now (engine: fault_report); 1: saved
 enum { NET_OFF, NET_CONNECTING, NET_ON, NET_ERR };   // the connection state in GUI_STATUS
 
@@ -122,6 +125,18 @@ static int pulpcfg_auto_update(void) {
     wchar_t v[8];
     pulpcfg_get(L"auto_update", v, 8);
     return !v[0] || _wtoi(v) != 0;
+}
+// "In an FL Studio session" on Discord, unless turned off ("discord=0")
+static int pulpcfg_discord(void) {
+    wchar_t v[8];
+    pulpcfg_get(L"discord", v, 8);
+    return !v[0] || _wtoi(v) != 0;
+}
+// ...with the song's name and tempo: only if turned on ("discord_song=1")
+static int pulpcfg_discord_song(void) {
+    wchar_t v[8];
+    pulpcfg_get(L"discord_song", v, 8);
+    return v[0] && _wtoi(v) != 0;
 }
 // the others' mouse arrows over the piano roll / playlist: on unless turned off ("show_cursors=0")
 static int pulpcfg_show_cursors(void) {

@@ -15,6 +15,7 @@
 #include "../common/pulp_zip.h"
 #include "host.h"
 #include "update.h"
+#include "discord.h"
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "dbghelp.lib")
 #include <dbghelp.h>
@@ -302,6 +303,8 @@ static HANDLE g_flProc;                  // our FL (one at a time)
 static HWND g_engine;                    // its engine (task window), once it has reported
 static int g_netState = NET_OFF;         // as it last reported
 static DWORD g_flPid;                    // our FL (the last one: Export log takes its lines)
+static wchar_t g_song[MAX_PATH];         // the song it has open ("" = untitled) and its tempo * 1000 (0 = not known yet)
+static unsigned g_songBpm;
 
 static int fl_running(void) { return g_flProc && WaitForSingleObject(g_flProc, 0) == WAIT_TIMEOUT; }
 static DWORD WINAPI fl_watch(LPVOID p) {
@@ -319,6 +322,7 @@ static void fl_track(HWND dlg, HANDLE proc) {
     if (g_flProc) CloseHandle(g_flProc);
     g_flProc = proc;
     g_flPid = GetProcessId(proc);
+    g_song[0] = 0; g_songBpm = 0;
     a[1] = (HANDLE)dlg; a[2] = proc;
     if (!DuplicateHandle(GetCurrentProcess(), proc, GetCurrentProcess(), &a[0], SYNCHRONIZE, FALSE, 0)) free(a);
     else CloseHandle(CreateThread(NULL, 0, fl_watch, a, 0, NULL));
@@ -678,7 +682,7 @@ static void open_folder(const wchar_t *d) {
     ShellExecuteW(NULL, L"open", d, NULL, NULL, SW_SHOWNORMAL);
 }
 
-// ---- "Clear cache...": what Pulp can make again (README "Where Pulp keeps things") ----
+// ---- "Clear cache...": what Pulp can make again (GUIDE.md "Where Pulp keeps things") ----
 // The plugin sample links (Documents\Pulp\samples), the built-in host's sample store and the engines'
 // scratch files (%TEMP%\Pulp). Never songs, backups, the shared folder or settings.
 static void cache_dirs(wchar_t d[3][MAX_PATH]) {
@@ -1122,6 +1126,13 @@ static void people_menu(HWND dlg, LPARAM lp) {
     DestroyMenu(m);
     if (cmd) people_act(dlg, cmd);
 }
+// The Discord status (discord.h), from what this window knows now.
+static void main_discord(void) {
+    int i, n = 0;
+    for (i = 0; i < g_plN; i++) n += !g_pl[i].banned;
+    discord_show(!pulpcfg_discord() ? DC_NONE : fl_running() && g_netState == NET_ON ? DC_SESSION : host_running() ? DC_HOSTING : DC_NONE, n,
+                 g_song, pulpcfg_discord_song() ? g_songBpm : 0);
+}
 static void main_people(HWND dlg) {
     HWND list = GetDlgItem(dlg, IDC_PL_LIST);
     Person *sel = people_sel(dlg);
@@ -1156,6 +1167,7 @@ static void main_people(HWND dlg) {
     SetDlgItemTextW(dlg, IDC_PL_INFO, !g_plN ? (host_running() ? L"Nobody connected yet." : L"")
                                       : people_can_act() ? L"Right-click someone to make them leader, sync-only, or remove them."
                                       : L"Only the PC hosting the session can change who's in it.");
+    main_discord();
 }
 static void people_act(HWND dlg, int ctl) {
     Person *p = people_sel(dlg);
@@ -1835,6 +1847,9 @@ static INT_PTR CALLBACK settings_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
         theme_init(dlg);
         CheckDlgButton(dlg, IDC_M_AUTOATTACH, pulpcfg_auto_attach() ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(dlg, IDC_S_CURSORS, pulpcfg_show_cursors() ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(dlg, IDC_S_DISCORD, pulpcfg_discord() ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(dlg, IDC_S_DCSONG, pulpcfg_discord_song() ? BST_CHECKED : BST_UNCHECKED);
+        EnableWindow(GetDlgItem(dlg, IDC_S_DCSONG), pulpcfg_discord());
         CheckDlgButton(dlg, IDC_M_BACKUP, on ? BST_CHECKED : BST_UNCHECKED);
         SetDlgItemInt(dlg, IDC_M_BACKUPMIN, bm, FALSE);
         SendDlgItemMessageW(dlg, IDC_M_BACKUPMIN, EM_LIMITTEXT, 3, 0);
@@ -1865,6 +1880,15 @@ static INT_PTR CALLBACK settings_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
     case IDC_S_CURSORS:                  // the others' mouse arrows in this FL
         pulpcfg_set(L"show_cursors", IsDlgButtonChecked(dlg, IDC_S_CURSORS) == BST_CHECKED ? NULL : L"0");
         engine_send(owner, GUI_SETTINGS, NULL);
+        return TRUE;
+    case IDC_S_DISCORD:
+        pulpcfg_set(L"discord", IsDlgButtonChecked(dlg, IDC_S_DISCORD) == BST_CHECKED ? NULL : L"0");
+        EnableWindow(GetDlgItem(dlg, IDC_S_DCSONG), pulpcfg_discord());
+        main_discord();
+        return TRUE;
+    case IDC_S_DCSONG:
+        pulpcfg_set(L"discord_song", IsDlgButtonChecked(dlg, IDC_S_DCSONG) == BST_CHECKED ? L"1" : NULL);
+        main_discord();
         return TRUE;
     case IDC_M_BACKUP:
         pulpcfg_set(L"backup_on", IsDlgButtonChecked(dlg, IDC_M_BACKUP) ? L"1" : L"0");
@@ -2041,6 +2065,12 @@ static INT_PTR CALLBACK main_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
                 if (g_syncDlg) sync_show(g_syncDlg);
             } else if (cd->dwData == GUI_PEOPLE) { people_from_engine(w); main_people(dlg); }
             else if (cd->dwData == GUI_LOG) main_log(dlg, w);
+            else if (cd->dwData == GUI_SONG) {
+                wchar_t *tab = wcschr(w, L'\t');
+                g_songBpm = (unsigned)_wtoi(w);
+                wcsncpy_s(g_song, MAX_PATH, tab ? tab + 1 : L"", _TRUNCATE);
+                main_discord();
+            }
             else if (cd->dwData == GUI_ALERT) {    // shown after this message returns (FL's sender doesn't wait on it)
                 main_log(dlg, w);
                 PostMessageW(dlg, WM_ALERT, 0, (LPARAM)_wcsdup(w));

@@ -4591,7 +4591,8 @@ static void wguard_pass(void) {
 //                                                 GUI_ALERT "<text>" (a popup: the session leader left...),
 //                                                 GUI_PEOPLE "<leaderControls 0/1>\t<my id>\n" then a line per person,
 //                                                   "P\t<id>\t<name>\t<leader 0/1>\t<sync-only 0/1>\n" or, removed
-//                                                   from the session, "B\t<id>\t<name>\t<IP banned 0/1>\n" (on_peers)
+//                                                   from the session, "B\t<id>\t<name>\t<IP banned 0/1>\n" (on_peers),
+//                                                 GUI_SONG "<BPM * 1000>\t<song, '' = untitled>" (song_gui)
 //   window -> engine (to our task window):       GUI_CONNECT "<url>\n<password>\n<name>\n<room>\n<room password>\n<merge 0/1>",
 //                                                 GUI_DISCONNECT, GUI_HELLO,
 //                                                 GUI_SETTINGS (pulp.ini changed: plugin_lock_s),
@@ -4756,6 +4757,7 @@ static void ui_start(void) {
 }
 
 static volatile LONG g_backupMin;
+static char g_songTold[MAX_PATH * 3 + 16];         // the song and tempo Pulp's window has (song_gui)
 static void leader_name_project(void);
 static void backup_setting(void);
 static void backup_tick(void);
@@ -4768,7 +4770,7 @@ static void gui_command(HWND from, const COPYDATASTRUCT *cd) {
     t[n] = 0;
     if (from && IsWindow(from)) g_gui = from;
     switch ((int)cd->dwData) {
-    case GUI_HELLO: gui_status_again(); if (g_peersJson[0]) on_peers(g_peersJson); sync_gui(); break;
+    case GUI_HELLO: g_songTold[0] = 0; gui_status_again(); if (g_peersJson[0]) on_peers(g_peersJson); sync_gui(); break;
     case GUI_CONNECT:
         pw = strchr(t, '\n');
         if (pw) *pw++ = 0;
@@ -8924,6 +8926,20 @@ static void main_stuck(DWORD forMs) {
     logmsg("%s", line);
 }
 
+// Main thread, every ALIVE_MS: the song's tempo and name for Pulp's window (its Discord status), when they changed.
+static void song_gui(void) {
+    wchar_t cur[MAX_PATH], song[MAX_PATH];
+    char name[MAX_PATH * 3], t[MAX_PATH * 3 + 16];
+    uint32_t bpm = g_projBusy ? REC_NONE : read_value(GLOBAL_ID(5));     // (BPM * 1000)
+    if (bpm == REC_NONE) return;
+    fl_ustr(PROJNAME_VA, cur, MAX_PATH);
+    song_of(cur, song, MAX_PATH);
+    if (!WideCharToMultiByte(CP_UTF8, 0, _wcsicmp(song, L"untitled") ? song : L"", -1, name, sizeof(name), NULL, NULL)) name[0] = 0;
+    sprintf_s(t, sizeof(t), "%u\t%s", bpm, name);
+    if (!strcmp(t, g_songTold)) return;
+    strcpy_s(g_songTold, sizeof(g_songTold), t);
+    gui_push(GUI_SONG, t);
+}
 static LRESULT CALLBACK task_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_PULP_TASKS) { drain_queue_mainthread(); return 0; }
     if (m == WM_TIMER && wp == CUR_TIMER) { cursor_update(); sel_update(); glow_update(); return 0; }
@@ -8931,6 +8947,7 @@ static LRESULT CALLBACK task_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_TIMER && wp == BACKUP_TIMER) { backup_tick(); return 0; }
     if (m == WM_TIMER && wp == ALIVE_TIMER) {
         if (g_isLeader && g_netState == NET_ON) ws_send("{\"t\":\"op\",\"op\":{\"kind\":\"alive\"}}");
+        song_gui();
         return 0;
     }
     if (m == WM_PULP_SAVEPOPUP) { save_popup(); return 0; }
@@ -13874,6 +13891,8 @@ static int fl_addrs_resolve(void) {
     }
     if (!nbad && !differ) {
         memcpy(g_va, got, sizeof(g_va));
+        // The main form moved in 26.2 and again in 26.2.2: BUSYBEGIN's first test, cmp qword [form + disp32], 0, says where
+        g_lay.form = *(const int32_t *)(g_flBase + (BUSYBEGIN_VA - IMG_BASE) + 11) - 0x34d4;
         logmsg("FL addresses: FL %S, all %d signatures found once in %lu ms, using them%s", g_flBuild, FA_N, GetTickCount() - t0,
                ours ? " (equal to this build's table)" : "");
         return 1;
@@ -13891,8 +13910,6 @@ static int ustr_ok(const wchar_t *s) { return !s || (((const uint16_t *)s)[-6] =
 #define CH_INDEX  (g_lay.ch + 0x794)   // channel object: its index (int)
 static int sane_mixer(void) {
     int n = **(int **)(g_flBase + (MIXCNT_VA - IMG_BASE)), t;
-        // The main form moved in 26.2 and again in 26.2.2: BUSYBEGIN's first test, cmp qword [form + disp32], 0, says where
-        g_lay.form = *(const int32_t *)(g_flBase + (BUSYBEGIN_VA - IMG_BASE) + 11) - 0x34d4;
     if (n < 3 || n > 502) return 0;
     for (t = 0; t < n; t++)
         if (*(int *)(mix_rec(t) + MIX_INDEX) != t || !ustr_ok(*(wchar_t **)(mix_rec(t) + MIX_NAME)) ||

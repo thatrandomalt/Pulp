@@ -63,6 +63,8 @@
 #define IDC_S_CURSORS    1135      //          the others' mouse arrows shown / not
 #define IDC_S_RESYNC     1136      //          load the session leader's project again (asks first)
 #define IDC_S_SYNCOPTS   1137      //          the Sync options panel
+#define IDC_S_DISCORD    1138      //          the Discord status on / off
+#define IDC_S_DCSONG     1139      //            ...with the song's name and tempo
 #define IDD_SYNC         105       // Sync options: what syncs, what stays on this FL
 #define IDC_SY_INFO      1160
 #define IDC_SY_MV        1161      //   main volume: for the session (the leader's) / on my FL
