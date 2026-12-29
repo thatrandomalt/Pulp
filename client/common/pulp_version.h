@@ -3,7 +3,7 @@
 // compares the release tag (v + this) field by field.
 #define PULP_VER_Y 26
 #define PULP_VER_M 12
-#define PULP_VER_D 28
+#define PULP_VER_D 29
 #define PULP_VER_N 0               // that day's release number (fourth field of the file version)
-#define PULP_VERSION   "26.12.28"
-#define PULP_VERSION_W L"26.12.28"
+#define PULP_VERSION   "26.12.29"
+#define PULP_VERSION_W L"26.12.29"
