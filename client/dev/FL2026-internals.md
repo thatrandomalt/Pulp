@@ -1489,7 +1489,13 @@ sync off in it. `fldiff.py` against 26.2.2.5885: 57,146 functions paired, 1,249 
   0x268, `CH_SELECTED` 0x32c -> 0x33c, `CH_ON` 0x32e -> 0x33e, sample 0x330 -> 0x340, `CH_KEYNAMES` 0x768 -> 0x778, `CH_ID` / index 0x79c ->
   0x7ac, `CH_GRID` 0x7b4 -> 0x7c4, `CH_PRESOLO` / `CH_SOLOSKIP` 0x899 / 0x89a -> 0x8a9 / 0x8aa. `CH_NAME`, `CH_COLOR`,
   `PLUG_NPARAMS` and `FX_FORMREF` come before it and stayed.
-- **What didn't:** mixer track records, main form, playlist and piano roll forms, patterns, clips, and the vmt slots.
+- **What didn't:** mixer track records, playlist and piano roll forms, patterns, clips, and the vmt slots.
+- **The main form moved one release earlier,** +8 in 26.2.2 (`FORM_BUSY` 0x34ec -> 0x34f4, `FORM_NOPROGRESS` 0x3554 ->
+  0x355c). Pulp 26.12.28 missed it, because 26.2.3 was only compared with 26.2.2: `fl_loading` was never true, and
+  `progress_quiet` raised the int next to the right one. A port has to compare every release since the last supported
+  one, not just the last two. `g_lay.form` no longer goes by the version: BUSYBEGIN's first test is
+  `cmp qword ptr [form + disp32], 0` (disp32 at `BUSYBEGIN_VA` + 11), which is `FORM_BUSY` itself in every build, and
+  `FORM_NOPROGRESS` is 0x68 further on. `t_groups.c` checks the value for each DLL, `live_test.py form_busy` a real load.
 - **Signatures:** REC's locals moved on its stack and CHSELECT reads `CH_SELECTED`; both patterns now have those bytes
   wild, and all 89 rows match once in 26.1.7.5654, 26.2.1.5875, 26.2.2.5885 and 26.2.3.5893.
 - `g_lay` goes by the version, 26.2.3 and up. The tests' `CH(p, off)` (`mk.py`) does the same.

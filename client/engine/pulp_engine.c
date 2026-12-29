@@ -75,7 +75,7 @@ static char    g_syncOff[1024];    // "" = sync on; else why it's off (FL addres
 static wchar_t g_flBuild[32];      // FLEngine_x64.dll's file version
 // Struct layouts that moved between FL lines (fl_addrs_resolve picks by FL's version; FL2026-internals.md
 // "FL 26.2"): the mixer track record (its stride; every field +8 in 26.2), channel object fields past 0x32e
-// (+8), main form fields (+0x18); 26.2.3: every plugin holder (channel, effect slot) field past its first 0x120
+// (+8), main form fields (read from FL's code); 26.2.3: every plugin holder (channel, effect slot) field past its first 0x120
 // bytes (+0x10: `hold`, in `ch` too). FL 26.1's by default.
 static struct { int mixStride, mix, hold, ch, form, nfx; } g_lay = { 0x1478, 0, 0, 0, 0, 10 };   // nfx: effect slots per mixer track
 #define REC_RVA      (FLVA(REC) - IMG_BASE) // ProcessRECEvent(eventId, value, flags)
@@ -6526,7 +6526,7 @@ static void on_focus(const char *m) {
     for (w += 5; *w && *w != '"' && o < (int)sizeof(where) - 1; w++) {
         if (*w == '\\' && w[1]) {
             w++;
-            if (*w == 'u') { w += 4; continue; }             // json_esc only escapes control characters this way
+            if (*w == 'u') { for (i = 0; i < 4 && w[1]; i++) w++; continue; }   // json_esc only escapes control characters this way
         }
         where[o++] = *w;
     }
@@ -13842,7 +13842,7 @@ static int fl_addrs_resolve(void) {
     file_version(path, v);
     swprintf_s(g_flBuild, 32, L"%u.%u.%u.%u", v[0], v[1], v[2], v[3]);
     ours = wcscmp(g_flBuild, PULP_FL_BUILD) == 0;
-    if (v[0] > 26 || (v[0] == 26 && v[1] >= 2)) { g_lay.mixStride = 0x1578; g_lay.mix = 8; g_lay.ch = 8; g_lay.form = 0x18; g_lay.nfx = 25; }   // FL 26.2
+    if (v[0] > 26 || (v[0] == 26 && v[1] >= 2)) { g_lay.mixStride = 0x1578; g_lay.mix = 8; g_lay.ch = 8; g_lay.nfx = 25; }   // FL 26.2
     if (v[0] > 26 || (v[0] == 26 && (v[1] > 2 || (v[1] == 2 && v[2] >= 3)))) { g_lay.hold = 0x10; g_lay.ch = 0x18; }   // FL 26.2.3
     for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
         if (memcmp(sh[i].Name, ".text", 6) == 0) { g_flText = (unsigned char *)g_flBase + sh[i].VirtualAddress; g_flTextN = sh[i].Misc.VirtualSize; }
@@ -13891,6 +13891,8 @@ static int ustr_ok(const wchar_t *s) { return !s || (((const uint16_t *)s)[-6] =
 #define CH_INDEX  (g_lay.ch + 0x794)   // channel object: its index (int)
 static int sane_mixer(void) {
     int n = **(int **)(g_flBase + (MIXCNT_VA - IMG_BASE)), t;
+        // The main form moved in 26.2 and again in 26.2.2: BUSYBEGIN's first test, cmp qword [form + disp32], 0, says where
+        g_lay.form = *(const int32_t *)(g_flBase + (BUSYBEGIN_VA - IMG_BASE) + 11) - 0x34d4;
     if (n < 3 || n > 502) return 0;
     for (t = 0; t < n; t++)
         if (*(int *)(mix_rec(t) + MIX_INDEX) != t || !ustr_ok(*(wchar_t **)(mix_rec(t) + MIX_NAME)) ||

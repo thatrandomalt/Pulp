@@ -1111,8 +1111,10 @@ def add_named(p, pos, name):
     return c
 
 def t_chan_insert():
-    add_named(a, 1, 'Ins1')
+    color = lambda p: p.d(chans(p)[1] + 0x78) & 0xffffffff
+    ch = add_named(a, 1, 'Ins1'); a.w(ch + 0x78, struct.pack('<I', 0x3f7fbf))   # named and colored before Pulp's next scan
     check('channel inserted at 1', lambda: chan_names(a), lambda: chan_names(b), wait=8)
+    check('...with its color', lambda: hex(color(a)), lambda: hex(color(b)), wait=4)
     for k, pos in enumerate((0, 3, -1)): add_named(a, pos, 'Burst%d' % k)    # faster than Pulp's 0.5 s scan
     check('3 channels inserted at once', lambda: chan_names(a), lambda: chan_names(b), wait=10)
     a.call(F(a, 0x1004a60), 2, 0, 3); add_named(a, 1, 'AfterDel')                  # a delete and an insert together
@@ -2217,6 +2219,17 @@ def t_busy_reload():
     u.PostMessageW(dlg(), 0x0010, 0, 0); th.join(10)
     check('...then it loads', lambda: logged(pos, B, 'PROJECT settled', 40), lambda: True, wait=0)
     check('...with what A did meanwhile', lambda: rec_get(b, i), lambda: rec_get(a, i), wait=6)
+
+# FL's main form holds a busy object while a project loads (the engine's fl_loading). Its place moved in 26.2 and in
+# 26.2.2; up to 26.12.28 Pulp looked at the wrong one in 26.2.2 and up, and never saw a load.
+def t_form_busy():
+    busy = lambda p: bool(p.q(p.q(p.g(V(p, 'MAINOBJ'))) + p.d(p.a(V(p, 'BUSYBEGIN')) + 11)))
+    check('no project loading: the form isn\'t busy', lambda: busy(a), lambda: busy(b) or False, wait=0)
+    pos = os.path.getsize(LOG); engine_cmd(B, 8)
+    t0 = time.time(); seen = False
+    while not (seen := seen or busy(b)) and time.time() - t0 < 20: time.sleep(0.005)
+    check('...busy while B loads the leader\'s project', lambda: seen, lambda: True, wait=0)
+    check('...and not after', lambda: logged(pos, B, 'PROJECT settled', 40) and busy(b), lambda: False, wait=5)
 
 # Two people with very long window titles: the status line doesn't fit its buffer (up to 26.12.18 that ended FL at once,
 # exit code 0xC0000409 and no dump). Letters of two and three bytes: cut between them, not inside one.

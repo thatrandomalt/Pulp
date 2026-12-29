@@ -467,6 +467,7 @@ int main(void) {
             g_flBase = (char *)((uintptr_t)m & ~(uintptr_t)3);
             CHECK(fl_addrs_resolve() == 1);                        // all found ("another build": no file version here)
             if (wcscmp(ver, PULP_FL_BUILD) == 0) CHECK(memcmp(fixed, g_va, sizeof(fixed)) == 0);
+            CHECK(FORM_BUSY == (v[1] < 2 ? 0x34d4 : v[1] == 2 && v[2] < 2 ? 0x34ec : 0x34f4));   // (read from FL's code)
             CHECK((v[0] == 26 && v[1] < 2) == !g_va[FA_SLOTCNT] && !g_va[FA_SLOTCNT] == !g_va[FA_SLOTPERM]);   // (optional: FL 26.2's)
             printf("signatures: FL %S, all found\n", ver);
             memcpy(g_va, fixed, sizeof(fixed));
